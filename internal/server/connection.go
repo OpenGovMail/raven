@@ -86,7 +86,7 @@ func handleClient(s *IMAPServer, conn net.Conn, state *models.ClientState) {
 		case "NAMESPACE":
 			extension.HandleNamespace(s, conn, tag, state)
 		case "UNSELECT":
-			selection.HandleUnselect(s, conn, tag, state)
+			selection.HandleUnselect(s, conn, tag, parts, state)
 		case "APPEND":
 			message.HandleAppendWithReader(s, reader, conn, tag, parts, line, state)
 		case "NOOP":

@@ -232,7 +232,13 @@ func HandleClose(deps ServerDeps, conn net.Conn, tag string, state *models.Clien
 
 // ===== UNSELECT =====
 
-func HandleUnselect(deps ServerDeps, conn net.Conn, tag string, state *models.ClientState) {
+func HandleUnselect(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	// RFC 3691: UNSELECT takes no arguments.
+	if len(parts) > 2 {
+		deps.SendResponse(conn, fmt.Sprintf("%s BAD UNSELECT takes no arguments", tag))
+		return
+	}
+
 	if !state.Authenticated {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO Please authenticate first", tag))
 		return
