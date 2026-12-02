@@ -71,8 +71,8 @@ func (t *TestInterface) HandleIdle(conn net.Conn, tag string, state *models.Clie
 }
 
 // HandleNamespace exposes the namespace handler for testing
-func (t *TestInterface) HandleNamespace(conn net.Conn, tag string, state *models.ClientState) {
-	extension.HandleNamespace(t.server, conn, tag, state)
+func (t *TestInterface) HandleNamespace(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	extension.HandleNamespace(t.server, conn, tag, parts, state)
 }
 
 // HandleUnselect exposes the unselect handler for testing

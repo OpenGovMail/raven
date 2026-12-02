@@ -668,7 +668,7 @@ func TestNamespaceCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleNamespace(conn, "NS001", state)
+	srv.HandleNamespace(conn, "NS001", []string{"NS001", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -684,7 +684,7 @@ func TestNamespaceCommand_Authenticated(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNamespace(conn, "NS002", state)
+	srv.HandleNamespace(conn, "NS002", []string{"NS002", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -713,7 +713,7 @@ func TestNamespaceCommand_ResponseFormat(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNamespace(conn, "NS003", state)
+	srv.HandleNamespace(conn, "NS003", []string{"NS003", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -739,7 +739,7 @@ func TestNamespaceCommand_RFC2342Compliance(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNamespace(conn, "RFC", state)
+	srv.HandleNamespace(conn, "RFC", []string{"RFC", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -769,7 +769,7 @@ func TestNamespaceCommand_TagHandling(t *testing.T) {
 			conn := server.NewMockConn()
 			state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-			srv.HandleNamespace(conn, tc.tag, state)
+			srv.HandleNamespace(conn, tc.tag, []string{tc.tag, "NAMESPACE"}, state)
 
 			response := conn.GetWrittenData()
 			expectedOK := tc.expectedTag + " OK NAMESPACE completed"
@@ -788,9 +788,9 @@ func TestNamespaceCommand_MultipleInvocations(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
 	// Call NAMESPACE multiple times
-	srv.HandleNamespace(conn, "M001", state)
-	srv.HandleNamespace(conn, "M002", state)
-	srv.HandleNamespace(conn, "M003", state)
+	srv.HandleNamespace(conn, "M001", []string{"M001", "NAMESPACE"}, state)
+	srv.HandleNamespace(conn, "M002", []string{"M002", "NAMESPACE"}, state)
+	srv.HandleNamespace(conn, "M003", []string{"M003", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -819,11 +819,11 @@ func TestNamespaceCommand_ConsistentResponse(t *testing.T) {
 
 	// Call NAMESPACE twice and compare responses
 	conn1 := server.NewMockConn()
-	srv.HandleNamespace(conn1, "C001", state)
+	srv.HandleNamespace(conn1, "C001", []string{"C001", "NAMESPACE"}, state)
 	response1 := conn1.GetWrittenData()
 
 	conn2 := server.NewMockConn()
-	srv.HandleNamespace(conn2, "C001", state)
+	srv.HandleNamespace(conn2, "C001", []string{"C001", "NAMESPACE"}, state)
 	response2 := conn2.GetWrittenData()
 
 	if response1 != response2 {
@@ -842,7 +842,7 @@ func TestNamespaceCommand_DifferentUsers(t *testing.T) {
 			conn := server.NewMockConn()
 			state := server.SetupAuthenticatedState(t, srv, username)
 
-			srv.HandleNamespace(conn, "U001", state)
+			srv.HandleNamespace(conn, "U001", []string{"U001", "NAMESPACE"}, state)
 
 			response := conn.GetWrittenData()
 
@@ -855,5 +855,22 @@ func TestNamespaceCommand_DifferentUsers(t *testing.T) {
 				t.Errorf("User %s should get OK response: %s", username, response)
 			}
 		})
+	}
+}
+
+// TestNamespaceCommand_ExtraArguments tests that NAMESPACE rejects extra arguments with BAD
+func TestNamespaceCommand_ExtraArguments(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+	srv.HandleNamespace(conn, "A1", []string{"A1", "NAMESPACE", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD NAMESPACE takes no arguments") {
+		t.Errorf("Expected BAD response for extra arguments, got: %s", response)
+	}
+	if strings.Contains(response, "* NAMESPACE") {
+		t.Errorf("Expected no untagged * NAMESPACE response on BAD command, got: %s", response)
 	}
 }
