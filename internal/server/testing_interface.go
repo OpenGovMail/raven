@@ -76,8 +76,8 @@ func (t *TestInterface) HandleNamespace(conn net.Conn, tag string, state *models
 }
 
 // HandleUnselect exposes the unselect handler for testing
-func (t *TestInterface) HandleUnselect(conn net.Conn, tag string, state *models.ClientState) {
-	selection.HandleUnselect(t.server, conn, tag, state)
+func (t *TestInterface) HandleUnselect(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	selection.HandleUnselect(t.server, conn, tag, parts, state)
 }
 
 // HandleNoop exposes the noop handler for testing

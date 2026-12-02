@@ -426,7 +426,7 @@ func TestUnselectCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleUnselect(conn, "U001", state)
+	srv.HandleUnselect(conn, "U001", []string{"U001", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "U001 NO Please authenticate first") {
@@ -447,7 +447,7 @@ func TestUnselectCommand_NoMailboxSelected(t *testing.T) {
 		SelectedMailboxID: 0, // No mailbox selected
 	}
 
-	srv.HandleUnselect(conn, "U002", state)
+	srv.HandleUnselect(conn, "U002", []string{"U002", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "U002 NO No folder selected") {
@@ -477,7 +477,7 @@ func TestUnselectCommand_Success(t *testing.T) {
 		UIDNext:           456,
 	}
 
-	srv.HandleUnselect(conn, "U003", state)
+	srv.HandleUnselect(conn, "U003", []string{"U003", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "U003 OK UNSELECT completed") {
@@ -527,12 +527,49 @@ func TestUnselectCommand_NoExpunge(t *testing.T) {
 		SelectedFolder:    "INBOX",
 	}
 
-	srv.HandleUnselect(conn, "U004", state)
+	srv.HandleUnselect(conn, "U004", []string{"U004", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	// UNSELECT should not expunge messages (unlike CLOSE)
 	if strings.Contains(response, "EXPUNGE") {
 		t.Errorf("UNSELECT should not send EXPUNGE responses, got: %s", response)
+	}
+}
+
+func TestUnselectCommand_ExtraArguments(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+		SelectedFolder:    "INBOX",
+		LastMessageCount:  1,
+		LastRecentCount:   1,
+		UIDValidity:       123,
+		UIDNext:           456,
+	}
+
+	srv.HandleUnselect(conn, "A1", []string{"A1", "UNSELECT", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD UNSELECT takes no arguments") {
+		t.Errorf("Expected BAD response for extra arguments, got: %s", response)
+	}
+	if state.SelectedMailboxID != mailboxID {
+		t.Errorf("Expected SelectedMailboxID to remain %d, got: %d", mailboxID, state.SelectedMailboxID)
+	}
+	if state.SelectedFolder != "INBOX" {
+		t.Errorf("Expected SelectedFolder to remain INBOX, got: %s", state.SelectedFolder)
+	}
+	if state.LastMessageCount != 1 || state.LastRecentCount != 1 || state.UIDValidity != 123 || state.UIDNext != 456 {
+		t.Error("Expected mailbox tracking state to remain unchanged after BAD UNSELECT")
 	}
 }
 
