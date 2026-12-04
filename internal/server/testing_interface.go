@@ -66,8 +66,8 @@ func (t *TestInterface) HandleLogout(conn net.Conn, tag string, parts []string) 
 }
 
 // HandleIdle exposes the idle handler for testing
-func (t *TestInterface) HandleIdle(conn net.Conn, tag string, state *models.ClientState) {
-	extension.HandleIdle(t.server, conn, tag, state)
+func (t *TestInterface) HandleIdle(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	extension.HandleIdle(t.server, conn, tag, parts, state)
 }
 
 // HandleNamespace exposes the namespace handler for testing
