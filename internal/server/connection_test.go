@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"strings"
 	"testing"
+	"time"
 
 	"raven/internal/models"
 	"raven/internal/server/auth"
@@ -77,6 +78,43 @@ func TestAuthenticateClosesTheConnectionOnAHalfSentReply(t *testing.T) {
 
 	if !conn.closed {
 		t.Fatal("connection still open after a half-sent reply: the rest would be read as a command")
+	}
+}
+
+func TestIdleWithArgumentsIsRejected(t *testing.T) {
+	s, cleanup := SetupTestServer(t)
+	defer cleanup()
+
+	conn := NewMockConn()
+	state := SetupAuthenticatedState(t, s, "testuser")
+	state.SelectedMailboxID = 1
+	state.SelectedFolder = "INBOX"
+
+	conn.AddReadData("A1 IDLE extra\r\nA2 NOOP\r\n")
+
+	done := make(chan struct{})
+	go func() {
+		handleClient(s.server, conn, state)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		// A regressed guard enters the idle loop, which never returns once
+		// the mock's read buffer drains.
+		t.Fatalf("IDLE with arguments did not return, got: %s", conn.GetWrittenData())
+	}
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD IDLE takes no arguments\r\n") {
+		t.Fatalf("expected BAD response for IDLE with arguments, got: %s", response)
+	}
+	if strings.Contains(response, "+ idling") {
+		t.Fatalf("IDLE with arguments entered idle mode, got: %s", response)
+	}
+	if !strings.Contains(response, "A2 OK NOOP completed\r\n") {
+		t.Fatalf("expected the connection to keep processing commands, got: %s", response)
 	}
 }
 
