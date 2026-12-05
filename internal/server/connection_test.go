@@ -101,8 +101,13 @@ func TestIdleWithArgumentsIsRejected(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		// A regressed guard enters the idle loop, which never returns once
-		// the mock's read buffer drains.
+		// A regressed guard enters the idle loop. Send DONE so the handler
+		// returns before cleanup closes the database under it.
+		conn.AddReadData("DONE\r\n")
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 		t.Fatalf("IDLE with arguments did not return, got: %s", conn.GetWrittenData())
 	}
 
