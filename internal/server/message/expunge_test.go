@@ -16,7 +16,7 @@ func TestExpungeCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleExpunge(conn, "E001", state)
+	srv.HandleExpunge(conn, "E001", []string{"E001", "EXPUNGE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -43,7 +43,7 @@ func TestExpungeCommand_AuthenticatedNoMailbox(t *testing.T) {
 		SelectedMailboxID: 0, // No mailbox selected
 	}
 
-	srv.HandleExpunge(conn, "E002", state)
+	srv.HandleExpunge(conn, "E002", []string{"E002", "EXPUNGE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -79,7 +79,7 @@ func TestExpungeCommand_NoDeletedMessages(t *testing.T) {
 	server.InsertTestMail(t, database, "testuser", "Message 1", "sender@example.com", "testuser@localhost", "INBOX")
 	server.InsertTestMail(t, database, "testuser", "Message 2", "sender@example.com", "testuser@localhost", "INBOX")
 
-	srv.HandleExpunge(conn, "E003", state)
+	srv.HandleExpunge(conn, "E003", []string{"E003", "EXPUNGE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -123,7 +123,7 @@ func TestExpungeCommand_SingleDeletedMessage(t *testing.T) {
 		t.Fatalf("Failed to mark message as deleted: %v", err)
 	}
 
-	srv.HandleExpunge(conn, "E004", state)
+	srv.HandleExpunge(conn, "E004", []string{"E004", "EXPUNGE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -196,7 +196,7 @@ func TestExpungeCommand_MultipleDeletedMessages(t *testing.T) {
 		t.Fatalf("Failed to mark message 11 as deleted: %v", err)
 	}
 
-	srv.HandleExpunge(conn, "A202", state)
+	srv.HandleExpunge(conn, "A202", []string{"A202", "EXPUNGE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -267,7 +267,7 @@ func TestExpungeCommand_StateUpdate(t *testing.T) {
 	// Set initial state
 	state.LastMessageCount = 2
 
-	srv.HandleExpunge(conn, "E005", state)
+	srv.HandleExpunge(conn, "E005", []string{"E005", "EXPUNGE"}, state)
 
 	// Verify state was updated
 	if state.LastMessageCount != 1 {
@@ -294,7 +294,7 @@ func TestExpungeCommand_ResponseFormat(t *testing.T) {
 	state.SelectedMailboxID = mailboxID
 	state.SelectedFolder = "INBOX"
 
-	srv.HandleExpunge(conn, "FORMAT", state)
+	srv.HandleExpunge(conn, "FORMAT", []string{"FORMAT", "EXPUNGE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -339,7 +339,7 @@ func TestExpungeCommand_TagHandling(t *testing.T) {
 			state.SelectedMailboxID = mailboxID
 			state.SelectedFolder = "INBOX"
 
-			srv.HandleExpunge(conn, tc.tag, state)
+			srv.HandleExpunge(conn, tc.tag, []string{tc.tag, "EXPUNGE"}, state)
 
 			response := conn.GetWrittenData()
 			expectedOK := tc.expectedTag + " OK EXPUNGE completed"
@@ -364,7 +364,7 @@ func TestExpungeCommand_RFC3501Compliance(t *testing.T) {
 			SelectedMailboxID: 0,
 		}
 
-		srv.HandleExpunge(conn, "RFC1", state)
+		srv.HandleExpunge(conn, "RFC1", []string{"RFC1", "EXPUNGE"}, state)
 
 		response := conn.GetWrittenData()
 		if !strings.Contains(response, "RFC1 NO") {
@@ -385,7 +385,7 @@ func TestExpungeCommand_RFC3501Compliance(t *testing.T) {
 		state.SelectedMailboxID = mailboxID
 		state.SelectedFolder = "INBOX"
 
-		srv.HandleExpunge(conn, "RFC2", state)
+		srv.HandleExpunge(conn, "RFC2", []string{"RFC2", "EXPUNGE"}, state)
 
 		response := conn.GetWrittenData()
 		if !strings.Contains(response, "RFC2 OK") {
@@ -414,7 +414,7 @@ func TestExpungeCommand_RFC3501Compliance(t *testing.T) {
 			t.Fatalf("Failed to mark message as deleted: %v", err)
 		}
 
-		srv.HandleExpunge(conn, "RFC3", state)
+		srv.HandleExpunge(conn, "RFC3", []string{"RFC3", "EXPUNGE"}, state)
 
 		response := conn.GetWrittenData()
 
@@ -442,7 +442,7 @@ func TestExpungeCommand_RFC3501Compliance(t *testing.T) {
 		state.SelectedMailboxID = mailboxID
 		state.SelectedFolder = "INBOX"
 
-		srv.HandleExpunge(conn, "RFC4", state)
+		srv.HandleExpunge(conn, "RFC4", []string{"RFC4", "EXPUNGE"}, state)
 
 		// After EXPUNGE, should still be in Selected state
 		if state.SelectedMailboxID == 0 || state.SelectedFolder == "" {
@@ -475,7 +475,7 @@ func TestExpungeCommand_VsClose(t *testing.T) {
 			t.Fatalf("Failed to mark message deleted for expunge test: %v", err)
 		}
 
-		serverExp.HandleExpunge(connExp, "E001", stateExp)
+		serverExp.HandleExpunge(connExp, "E001", []string{"E001", "EXPUNGE"}, stateExp)
 		expungeResponse := connExp.GetWrittenData()
 
 		// Test CLOSE
@@ -518,7 +518,7 @@ func TestExpungeCommand_VsClose(t *testing.T) {
 		stateExp.SelectedMailboxID = mailboxIDExp
 		stateExp.SelectedFolder = "INBOX"
 
-		serverExp.HandleExpunge(connExp, "E001", stateExp)
+		serverExp.HandleExpunge(connExp, "E001", []string{"E001", "EXPUNGE"}, stateExp)
 
 		// EXPUNGE should stay in Selected state
 		if stateExp.SelectedMailboxID == 0 {
@@ -567,7 +567,7 @@ func TestExpungeCommand_PreservesMessageData(t *testing.T) {
 		t.Fatalf("Failed to mark message as deleted: %v", err)
 	}
 
-	srv.HandleExpunge(conn, "PRESERVE", state)
+	srv.HandleExpunge(conn, "PRESERVE", []string{"PRESERVE", "EXPUNGE"}, state)
 
 	// Message should be removed from mailbox
 	var countInMailbox int
