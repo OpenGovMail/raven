@@ -494,7 +494,7 @@ func TestExpungeCommand_VsClose(t *testing.T) {
 			t.Fatalf("Failed to mark message deleted for close test: %v", err)
 		}
 
-		serverClose.HandleClose(connClose, "C001", stateClose)
+		serverClose.HandleClose(connClose, "C001", []string{"C001", "CLOSE"}, stateClose)
 		closeResponse := connClose.GetWrittenData()
 
 		// EXPUNGE should have EXPUNGE responses
@@ -534,7 +534,7 @@ func TestExpungeCommand_VsClose(t *testing.T) {
 		stateClose.SelectedMailboxID = mailboxIDClose
 		stateClose.SelectedFolder = "INBOX"
 
-		serverClose.HandleClose(connClose, "C001", stateClose)
+		serverClose.HandleClose(connClose, "C001", []string{"C001", "CLOSE"}, stateClose)
 
 		// CLOSE should return to authenticated state
 		if stateClose.SelectedMailboxID != 0 {

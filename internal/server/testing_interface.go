@@ -91,8 +91,8 @@ func (t *TestInterface) HandleCheck(conn net.Conn, tag string, state *models.Cli
 }
 
 // HandleClose exposes the close handler for testing
-func (t *TestInterface) HandleClose(conn net.Conn, tag string, state *models.ClientState) {
-	selection.HandleClose(t.server, conn, tag, state)
+func (t *TestInterface) HandleClose(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	selection.HandleClose(t.server, conn, tag, parts, state)
 }
 
 // HandleExpunge exposes the expunge handler for testing
