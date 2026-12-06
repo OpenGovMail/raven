@@ -80,6 +80,64 @@ func TestAuthenticateClosesTheConnectionOnAHalfSentReply(t *testing.T) {
 	}
 }
 
+func TestCloseWithArgumentsIsRejected(t *testing.T) {
+	s, cleanup := SetupTestServer(t)
+	defer cleanup()
+
+	conn := NewMockConn()
+	state := SetupAuthenticatedState(t, s, "testuser")
+	database := GetDatabaseFromServer(s)
+	mailboxID, err := GetMailboxID(t, database, state.UserID, "INBOX")
+	if err != nil {
+		t.Fatalf("get INBOX: %v", err)
+	}
+	state.SelectedMailboxID = mailboxID
+	state.SelectedFolder = "INBOX"
+
+	InsertTestMail(t, database, "testuser", "Message 1", "sender@example.com", "testuser@localhost", "INBOX")
+	deletedID := InsertTestMail(t, database, "testuser", "Message 2", "sender@example.com", "testuser@localhost", "INBOX")
+	InsertTestMail(t, database, "testuser", "Message 3", "sender@example.com", "testuser@localhost", "INBOX")
+
+	userDB := GetUserDBByID(t, database, state.UserID)
+	res, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Deleted' WHERE mailbox_id = ? AND message_id = ?`, mailboxID, deletedID)
+	if err != nil {
+		t.Fatalf("mark message deleted: %v", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		t.Fatalf("mark message deleted: %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("mark message deleted: %d rows affected, want 1", affected)
+	}
+
+	conn.AddReadData("A1 CLOSE extra\r\nA2 NOOP\r\n")
+
+	handleClient(s.server, conn, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD CLOSE takes no arguments\r\n") {
+		t.Fatalf("expected BAD response for CLOSE with arguments, got: %s", response)
+	}
+	if strings.Contains(response, "A1 OK CLOSE completed") {
+		t.Fatalf("CLOSE with arguments completed, got: %s", response)
+	}
+	if state.SelectedMailboxID != mailboxID || state.SelectedFolder != "INBOX" {
+		t.Fatalf("CLOSE with arguments left Selected state: mailbox=%d folder=%q", state.SelectedMailboxID, state.SelectedFolder)
+	}
+	if !strings.Contains(response, "A2 OK NOOP completed\r\n") {
+		t.Fatalf("expected the connection to keep processing commands, got: %s", response)
+	}
+
+	var remaining int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox WHERE mailbox_id = ?`, mailboxID).Scan(&remaining); err != nil {
+		t.Fatalf("count messages: %v", err)
+	}
+	if remaining != 3 {
+		t.Fatalf("CLOSE with arguments deleted messages: %d remain, want 3", remaining)
+	}
+}
+
 func TestLogoutWithArgumentsDoesNotCloseConnection(t *testing.T) {
 	s := &IMAPServer{}
 	conn := NewMockConn()
