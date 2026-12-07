@@ -417,7 +417,7 @@ func TestIdleCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleIdle(conn, "I001", state)
+	srv.HandleIdle(conn, "I001", []string{"I001", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -434,7 +434,7 @@ func TestIdleCommand_NoFolderSelected(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 	state.SelectedMailboxID = 0
 
-	srv.HandleIdle(conn, "I002", state)
+	srv.HandleIdle(conn, "I002", []string{"I002", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -458,7 +458,7 @@ func TestIdleCommand_EntersIdleMode(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "I003", state)
+	srv.HandleIdle(conn, "I003", []string{"I003", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -481,7 +481,7 @@ func TestIdleCommand_ResponseFormat(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleIdle(conn, "I004", state)
+	srv.HandleIdle(conn, "I004", []string{"I004", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -516,7 +516,7 @@ func TestIdleCommand_TagHandling(t *testing.T) {
 				Authenticated: false,
 			}
 
-			srv.HandleIdle(conn, tc.tag, state)
+			srv.HandleIdle(conn, tc.tag, []string{tc.tag, "IDLE"}, state)
 
 			response := conn.GetWrittenData()
 
@@ -558,7 +558,7 @@ func TestIdleCommand_ErrorHandling(t *testing.T) {
 			srv := server.SetupTestServerSimple(t)
 			conn := server.NewMockConn()
 
-			srv.HandleIdle(conn, "ERR", tc.state)
+			srv.HandleIdle(conn, "ERR", []string{"ERR", "IDLE"}, tc.state)
 
 			response := conn.GetWrittenData()
 
@@ -597,7 +597,7 @@ func TestIdleCommand_WithNewMessages(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "IDLE1", state)
+	srv.HandleIdle(conn, "IDLE1", []string{"IDLE1", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -644,7 +644,7 @@ func TestIdleCommand_MultipleStates(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "IDLE2", state)
+	srv.HandleIdle(conn, "IDLE2", []string{"IDLE2", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 

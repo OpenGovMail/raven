@@ -587,3 +587,43 @@ func TestExpungeCommand_PreservesMessageData(t *testing.T) {
 		t.Errorf("Expected message data to be preserved in messages table, found %d entries", countInMessages)
 	}
 }
+
+// TestExpungeCommand_ExtraArguments tests that EXPUNGE rejects extra arguments with BAD
+// and does not delete any messages.
+func TestExpungeCommand_ExtraArguments(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+	database := server.GetDatabaseFromServer(srv)
+	mailboxID, err := server.GetMailboxID(t, database, state.UserID, "INBOX")
+	if err != nil {
+		t.Fatalf("Failed to get INBOX mailbox: %v", err)
+	}
+	state.SelectedMailboxID = mailboxID
+	state.SelectedFolder = "INBOX"
+
+	msgID := server.InsertTestMail(t, database, "testuser", "Test Subject", "sender@example.com", "testuser@localhost", "INBOX")
+	userDB := server.GetUserDBByID(t, database, state.UserID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Deleted' WHERE mailbox_id = ? AND message_id = ?`, mailboxID, msgID); err != nil {
+		t.Fatalf("Failed to mark message as deleted: %v", err)
+	}
+
+	srv.HandleExpunge(conn, "A1", []string{"A1", "EXPUNGE", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD EXPUNGE takes no arguments") {
+		t.Errorf("Expected BAD response for extra arguments, got: %s", response)
+	}
+	if strings.Contains(response, "* ") || strings.Contains(response, "OK EXPUNGE completed") {
+		t.Errorf("Expected no untagged EXPUNGE or OK response on BAD command, got: %s", response)
+	}
+
+	var countAfter int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox WHERE mailbox_id = ?`, mailboxID).Scan(&countAfter); err != nil {
+		t.Fatalf("Failed to query message_mailbox count: %v", err)
+	}
+	if countAfter != 1 {
+		t.Errorf("Expected deleted-flagged message not to be expunged on BAD command, got %d messages", countAfter)
+	}
+}

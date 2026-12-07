@@ -1565,7 +1565,7 @@ func HandleAppend(deps ServerDeps, conn net.Conn, tag string, parts []string, fu
 // ===== EXPUNGE =====
 
 func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
-	// RFC 3501: EXPUNGE takes no arguments.
+	// RFC 3501 §6.4.3: EXPUNGE takes no arguments.
 	if len(parts) > 2 {
 		deps.SendResponse(conn, fmt.Sprintf("%s BAD EXPUNGE takes no arguments", tag))
 		return
@@ -1692,7 +1692,13 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 
 // ===== CHECK =====
 
-func HandleCheck(deps ServerDeps, conn net.Conn, tag string, state *models.ClientState) {
+func HandleCheck(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	// RFC 3501: CHECK takes no arguments.
+	if len(parts) > 2 {
+		deps.SendResponse(conn, fmt.Sprintf("%s BAD CHECK takes no arguments", tag))
+		return
+	}
+
 	// CHECK command requires authentication
 	if !state.Authenticated {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO Please authenticate first", tag))
