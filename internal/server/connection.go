@@ -96,7 +96,7 @@ func handleClient(s *IMAPServer, conn net.Conn, state *models.ClientState) {
 		case "CLOSE":
 			selection.HandleClose(s, conn, tag, state)
 		case "EXPUNGE":
-			message.HandleExpunge(s, conn, tag, state)
+			message.HandleExpunge(s, conn, tag, parts, state)
 		case "SUBSCRIBE":
 			mailbox.HandleSubscribe(s, conn, tag, parts, state)
 		case "UNSUBSCRIBE":
