@@ -82,7 +82,7 @@ func handleClient(s *IMAPServer, conn net.Conn, state *models.ClientState) {
 		case "UID":
 			uid.HandleUID(s, conn, tag, parts, state)
 		case "IDLE":
-			extension.HandleIdle(s, conn, tag, state)
+			extension.HandleIdle(s, conn, tag, parts, state)
 		case "NAMESPACE":
 			extension.HandleNamespace(s, conn, tag, parts, state)
 		case "UNSELECT":
