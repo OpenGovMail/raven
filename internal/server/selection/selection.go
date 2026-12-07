@@ -158,7 +158,13 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 
 // ===== CLOSE =====
 
-func HandleClose(deps ServerDeps, conn net.Conn, tag string, state *models.ClientState) {
+func HandleClose(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	// RFC 3501: CLOSE takes no arguments.
+	if len(parts) > 2 {
+		deps.SendResponse(conn, fmt.Sprintf("%s BAD CLOSE takes no arguments", tag))
+		return
+	}
+
 	// CLOSE command requires authentication
 	if !state.Authenticated {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO Please authenticate first", tag))

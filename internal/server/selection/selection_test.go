@@ -305,7 +305,7 @@ func TestCloseCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleClose(conn, "C001", state)
+	srv.HandleClose(conn, "C001", []string{"C001", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C001 NO Please authenticate first") {
@@ -326,7 +326,7 @@ func TestCloseCommand_NoMailboxSelected(t *testing.T) {
 		SelectedMailboxID: 0, // No mailbox selected
 	}
 
-	srv.HandleClose(conn, "C002", state)
+	srv.HandleClose(conn, "C002", []string{"C002", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C002 NO No mailbox selected") {
@@ -356,7 +356,7 @@ func TestCloseCommand_Success(t *testing.T) {
 		UIDNext:           456,
 	}
 
-	srv.HandleClose(conn, "C003", state)
+	srv.HandleClose(conn, "C003", []string{"C003", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C003 OK CLOSE completed") {
@@ -406,7 +406,7 @@ func TestCloseCommand_NoExpungeResponses(t *testing.T) {
 		SelectedFolder:    "INBOX",
 	}
 
-	srv.HandleClose(conn, "C004", state)
+	srv.HandleClose(conn, "C004", []string{"C004", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	// Per RFC 3501, CLOSE should not send EXPUNGE responses
@@ -611,7 +611,7 @@ func TestCloseCommand_DeletesMarkedMessages(t *testing.T) {
 		t.Fatalf("Expected 3 messages before CLOSE, got %d", countBefore)
 	}
 
-	srv.HandleClose(conn, "C005", state)
+	srv.HandleClose(conn, "C005", []string{"C005", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C005 OK CLOSE completed") {
@@ -698,7 +698,7 @@ func TestCloseCommand_DatabaseError(t *testing.T) {
 		SelectedFolder:    "INBOX",
 	}
 
-	srv.HandleClose(conn, "C006", state)
+	srv.HandleClose(conn, "C006", []string{"C006", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	// Should complete even with DB error (per implementation)
