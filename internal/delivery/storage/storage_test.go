@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"database/sql"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -806,5 +808,66 @@ func TestSpamFiltering_GreylistGoesToInbox(t *testing.T) {
 	spamCount, _ := stor.GetMessageCountInFolder("greyuser@example.com", "Spam")
 	if spamCount != 0 {
 		t.Errorf("expected 0 messages in Spam folder for greylist, got %d", spamCount)
+	}
+}
+
+// holdReadTransaction opens path on its own connection, as a backup tool would, and holds a read
+// transaction on it until the test ends.
+func holdReadTransaction(t *testing.T, path, table string) {
+	t.Helper()
+
+	reader, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("failed to open reader for %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+
+	tx, err := reader.Begin()
+	if err != nil {
+		t.Fatalf("failed to begin read transaction on %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	// A deferred transaction takes its read lock on the first read.
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+		t.Fatalf("failed to read %s in held transaction: %v", table, err)
+	}
+}
+
+// TestDeliverMessage_DuringBackupReadTransaction delivers a message while other connections hold
+// read transactions on the user's database and the shared database, as an online backup does.
+func TestDeliverMessage_DuringBackupReadTransaction(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := db.NewDBManager(dir)
+	if err != nil {
+		t.Fatalf("failed to create db manager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	stor := NewStorage(mgr)
+
+	recipient := "backup@example.com"
+
+	// The first delivery creates the user's database.
+	first := buildParserMessage("sender@example.com", []string{recipient}, "Before backup", "one")
+	if err := stor.DeliverMessage(recipient, first, "INBOX"); err != nil {
+		t.Fatalf("first DeliverMessage failed: %v", err)
+	}
+
+	holdReadTransaction(t, filepath.Join(dir, "user_"+recipient+".db"), "messages")
+	holdReadTransaction(t, filepath.Join(dir, "shared.db"), "blobs")
+
+	second := buildParserMessage("sender@example.com", []string{recipient}, "During backup", "two")
+	second.MessageID = "<during-backup@raven>"
+	if err := stor.DeliverMessage(recipient, second, "INBOX"); err != nil {
+		t.Fatalf("DeliverMessage during backup read transaction failed: %v", err)
+	}
+
+	count, err := stor.GetMessageCountInFolder(recipient, "INBOX")
+	if err != nil {
+		t.Fatalf("GetMessageCountInFolder failed: %v", err)
+	}
+	if count != 2 {
+		t.Errorf("expected 2 messages in INBOX, got %d", count)
 	}
 }
