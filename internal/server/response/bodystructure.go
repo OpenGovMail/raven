@@ -3,6 +3,7 @@ package response
 import (
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"sort"
@@ -18,17 +19,13 @@ func BuildBodyStructure(rawMsg string) string {
 		contentType = "text/plain; charset=us-ascii"
 	}
 
-	fmt.Printf("DEBUG BuildBodyStructure: Extracted Content-Type='%s'\n", contentType)
-
 	// Parse content type and parameters
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
-		fmt.Printf("DEBUG BuildBodyStructure: Failed to parse Content-Type: %v\n", err)
+		log.Printf("BuildBodyStructure: Failed to parse Content-Type: %v", err)
 		mediaType = "text/plain"
 		params = map[string]string{"charset": "us-ascii"}
 	}
-
-	fmt.Printf("DEBUG BuildBodyStructure: mediaType='%s', boundary='%s'\n", mediaType, params["boundary"])
 
 	// Split media type into type and subtype
 	typeParts := strings.SplitN(mediaType, "/", 2)
@@ -43,13 +40,10 @@ func BuildBodyStructure(rawMsg string) string {
 	if strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
 		boundary := params["boundary"]
 		if boundary != "" {
-			fmt.Printf("DEBUG BuildBodyStructure: Building multipart BODYSTRUCTURE with boundary='%s'\n", boundary)
 			return buildMultipartBodyStructure(rawMsg, mainType, subType, boundary)
 		} else {
-			fmt.Printf("DEBUG BuildBodyStructure: WARNING - multipart but no boundary found!\n")
+			log.Printf("BuildBodyStructure: WARNING - multipart but no boundary found!")
 		}
-	} else {
-		fmt.Printf("DEBUG BuildBodyStructure: Not multipart, building single-part structure\n")
 	}
 
 	// For non-multipart messages, return basic body structure
@@ -211,7 +205,6 @@ func buildPartStructure(partMsg string) string {
 	if mainType == "MULTIPART" {
 		boundary := params["boundary"]
 		if boundary != "" {
-			fmt.Printf("DEBUG buildPartStructure: Found nested multipart/%s with boundary='%s'\n", subType, boundary)
 			// Return just the multipart structure without the "BODYSTRUCTURE" prefix
 			fullStruct := buildMultipartBodyStructure(partMsg, mainType, subType, boundary)
 			// Strip the "BODYSTRUCTURE " prefix to get just the structure
