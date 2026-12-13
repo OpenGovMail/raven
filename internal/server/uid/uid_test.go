@@ -1064,3 +1064,49 @@ func TestUIDExpunge_ReadFailsPartway(t *testing.T) {
 		t.Errorf("Expected all 3 messages to stay, got %d", count)
 	}
 }
+
+// The second read (every message, for sequence numbers) failing must not report "* 0 EXPUNGE".
+func TestUIDExpunge_SequenceReadFailsPartway(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "uiduser")
+	msg1ID := server.InsertTestMail(t, database, "uiduser", "Message 1", "sender@test.com", "uiduser@localhost", "INBOX")
+	server.InsertTestMail(t, database, "uiduser", "Message 2", "sender@test.com", "uiduser@localhost", "INBOX")
+	server.InsertTestMail(t, database, "uiduser", "Message 3", "sender@test.com", "uiduser@localhost", "INBOX")
+	inboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	userDB := server.GetUserDBByID(t, database, userID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Deleted' WHERE mailbox_id = ? AND message_id != ?`, inboxID, msg1ID); err != nil {
+		t.Fatalf("Failed to mark messages as deleted: %v", err)
+	}
+	var uid1 int64
+	if err := userDB.QueryRow(`SELECT uid FROM message_mailbox WHERE mailbox_id = ? AND message_id = ?`, inboxID, msg1ID).Scan(&uid1); err != nil {
+		t.Fatalf("Failed to read the UID of message 1: %v", err)
+	}
+	// Message 1 is not \Deleted, so only the sequence-number read reaches its broken row.
+	server.BreakMessageMailboxRead(t, userDB, "id", uid1)
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		SelectedMailboxID: inboxID,
+	}
+	srv.HandleUID(conn, "U091", []string{"UID", "UID", "EXPUNGE", "1:*"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "U091 NO UID EXPUNGE failed") {
+		t.Errorf("Expected NO when the sequence read fails partway, got: %s", response)
+	}
+	if strings.Contains(response, "UID EXPUNGE completed") || strings.Contains(response, "* 0 EXPUNGE") {
+		t.Errorf("Nothing should be expunged when the sequence read fails partway, got: %s", response)
+	}
+	var count int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox_data WHERE mailbox_id = ?`, inboxID).Scan(&count); err != nil {
+		t.Fatalf("Failed to count messages: %v", err)
+	}
+	if count != 3 {
+		t.Errorf("Expected all 3 messages to stay, got %d", count)
+	}
+}

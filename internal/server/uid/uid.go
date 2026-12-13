@@ -583,6 +583,11 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 			seqNum++
 		}
 	}
+	// Without every sequence number, a message to delete would be reported as "* 0 EXPUNGE".
+	if err := allRows.Err(); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO UID EXPUNGE failed: %v", tag, err))
+		return
+	}
 	_ = allRows.Close()
 
 	// Delete messages and send EXPUNGE responses
