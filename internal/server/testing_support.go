@@ -851,3 +851,43 @@ func GetUserDBByID(t *testing.T, database interface{}, userID int64) *sql.DB {
 		return nil
 	}
 }
+
+// BreakMessageMailboxRead makes reading one column of the message_mailbox row with the given UID
+// fail partway through a query, the way "database is locked" or a disk error would: rows.Next stops
+// at that row and the error is only reported by rows.Err(). The table becomes a view whose column
+// raises "integer overflow" for that row; deletes of other rows go through to the table.
+func BreakMessageMailboxRead(t *testing.T, userDB *sql.DB, column string, uid int64) {
+	t.Helper()
+	colRows, err := userDB.Query("SELECT name FROM pragma_table_info('message_mailbox')")
+	if err != nil {
+		t.Fatalf("Failed to read message_mailbox columns: %v", err)
+	}
+	var columns []string
+	for colRows.Next() {
+		var name string
+		if err := colRows.Scan(&name); err != nil {
+			t.Fatalf("Failed to read a message_mailbox column: %v", err)
+		}
+		if name == column {
+			name = fmt.Sprintf("CASE WHEN uid = %d THEN abs(-9223372036854775808) ELSE %s END AS %s", uid, name, name)
+		}
+		columns = append(columns, name)
+	}
+	if err := colRows.Err(); err != nil {
+		t.Fatalf("Failed to read message_mailbox columns: %v", err)
+	}
+	_ = colRows.Close()
+
+	stmts := []string{
+		"ALTER TABLE message_mailbox RENAME TO message_mailbox_data",
+		"CREATE VIEW message_mailbox AS SELECT " + strings.Join(columns, ", ") + " FROM message_mailbox_data",
+		`CREATE TRIGGER message_mailbox_delete INSTEAD OF DELETE ON message_mailbox BEGIN
+			DELETE FROM message_mailbox_data WHERE id = OLD.id;
+		END`,
+	}
+	for _, stmt := range stmts {
+		if _, err := userDB.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+}

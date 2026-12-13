@@ -216,6 +216,12 @@ func HandleClose(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 				idsToDelete = append(idsToDelete, id)
 			}
 		}
+		// A read that fails partway would expunge only some \Deleted messages: report it and stay
+		// selected, so the client knows the mailbox was not closed and can retry.
+		if err := rows.Err(); err != nil {
+			deps.SendResponse(conn, fmt.Sprintf("%s NO CLOSE failed: %v", tag, err))
+			return
+		}
 
 		// Delete the messages from message_mailbox table
 		// This removes them from the mailbox but keeps the message data

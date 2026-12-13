@@ -547,6 +547,11 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 			messagesToDelete = append(messagesToDelete, msg)
 		}
 	}
+	// A read that fails partway would expunge only some \Deleted messages and still answer OK.
+	if err := rows.Err(); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO UID EXPUNGE failed: %v", tag, err))
+		return
+	}
 	_ = rows.Close()
 
 	// If no messages to delete, just return OK

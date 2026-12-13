@@ -1018,3 +1018,49 @@ func TestUIDFetch_BodySectionOrdering(t *testing.T) {
 		t.Errorf("names batched before literals (old bug), got: %s", response)
 	}
 }
+
+// TestUIDExpunge_ReadFailsPartway: when reading the \Deleted messages fails partway, UID EXPUNGE
+// must answer NO and remove nothing, not expunge the messages read so far and answer OK.
+func TestUIDExpunge_ReadFailsPartway(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "uiduser")
+	server.InsertTestMail(t, database, "uiduser", "Message 1", "sender@test.com", "uiduser@localhost", "INBOX")
+	msg2ID := server.InsertTestMail(t, database, "uiduser", "Message 2", "sender@test.com", "uiduser@localhost", "INBOX")
+	server.InsertTestMail(t, database, "uiduser", "Message 3", "sender@test.com", "uiduser@localhost", "INBOX")
+	inboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	userDB := server.GetUserDBByID(t, database, userID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Deleted' WHERE mailbox_id = ?`, inboxID); err != nil {
+		t.Fatalf("Failed to mark messages as deleted: %v", err)
+	}
+	var uid2 int64
+	if err := userDB.QueryRow(`SELECT uid FROM message_mailbox WHERE mailbox_id = ? AND message_id = ?`, inboxID, msg2ID).Scan(&uid2); err != nil {
+		t.Fatalf("Failed to read the UID of message 2: %v", err)
+	}
+	server.BreakMessageMailboxRead(t, userDB, "flags", uid2)
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		SelectedMailboxID: inboxID,
+	}
+	srv.HandleUID(conn, "U090", []string{"UID", "UID", "EXPUNGE", "1:*"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "U090 NO UID EXPUNGE failed") {
+		t.Errorf("Expected NO when the read fails partway, got: %s", response)
+	}
+	if strings.Contains(response, "UID EXPUNGE completed") {
+		t.Errorf("UID EXPUNGE should not complete when the read fails partway, got: %s", response)
+	}
+	var count int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox_data WHERE mailbox_id = ?`, inboxID).Scan(&count); err != nil {
+		t.Fatalf("Failed to count messages: %v", err)
+	}
+	if count != 3 {
+		t.Errorf("Expected all 3 messages to stay, got %d", count)
+	}
+}
