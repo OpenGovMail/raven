@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"raven/internal/models"
+
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -347,206 +349,6 @@ func TestParseSequenceSetWithDB_ReverseRange(t *testing.T) {
 	}
 }
 
-func TestParseUIDSequenceSetWithDB_Single(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	uids := []int{100, 200, 300}
-	for i, uid := range uids {
-		_, err = db.Exec("INSERT INTO messages (id, mailbox_id) VALUES (?, 1)", i+1)
-		if err != nil {
-			t.Fatalf("Failed to insert message: %v", err)
-		}
-		_, err = db.Exec("INSERT INTO message_mailbox (message_id, mailbox_id, uid) VALUES (?, 1, ?)", i+1, uid)
-		if err != nil {
-			t.Fatalf("Failed to insert message_mailbox: %v", err)
-		}
-	}
-
-	result := ParseUIDSequenceSetWithDB("200", mailboxID, db)
-
-	if len(result) != 1 {
-		t.Errorf("Expected 1 UID, got %d", len(result))
-	}
-	if len(result) > 0 && result[0] != 200 {
-		t.Errorf("Expected UID 200, got %d", result[0])
-	}
-}
-
-func TestParseUIDSequenceSetWithDB_Range(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	uids := []int{100, 200, 300, 400}
-	for i, uid := range uids {
-		_, err = db.Exec("INSERT INTO messages (id, mailbox_id) VALUES (?, 1)", i+1)
-		if err != nil {
-			t.Fatalf("Failed to insert message: %v", err)
-		}
-		_, err = db.Exec("INSERT INTO message_mailbox (message_id, mailbox_id, uid) VALUES (?, 1, ?)", i+1, uid)
-		if err != nil {
-			t.Fatalf("Failed to insert message_mailbox: %v", err)
-		}
-	}
-
-	result := ParseUIDSequenceSetWithDB("200:400", mailboxID, db)
-
-	if len(result) != 3 {
-		t.Errorf("Expected 3 UIDs, got %d: %v", len(result), result)
-	}
-}
-
-func TestParseUIDSequenceSetWithDB_Star(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	uids := []int{100, 200, 300}
-	for i, uid := range uids {
-		_, err = db.Exec("INSERT INTO messages (id, mailbox_id) VALUES (?, 1)", i+1)
-		if err != nil {
-			t.Fatalf("Failed to insert message: %v", err)
-		}
-		_, err = db.Exec("INSERT INTO message_mailbox (message_id, mailbox_id, uid) VALUES (?, 1, ?)", i+1, uid)
-		if err != nil {
-			t.Fatalf("Failed to insert message_mailbox: %v", err)
-		}
-	}
-
-	result := ParseUIDSequenceSetWithDB("*", mailboxID, db)
-
-	if len(result) != 1 {
-		t.Errorf("Expected 1 UID, got %d", len(result))
-	}
-	if len(result) > 0 && result[0] != 300 {
-		t.Errorf("Expected max UID (300), got %d", result[0])
-	}
-}
-
-func TestParseUIDSequenceSetWithDB_RangeWithStar(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	uids := []int{100, 200, 300, 400, 500}
-	for i, uid := range uids {
-		_, err = db.Exec("INSERT INTO messages (id, mailbox_id) VALUES (?, 1)", i+1)
-		if err != nil {
-			t.Fatalf("Failed to insert message: %v", err)
-		}
-		_, err = db.Exec("INSERT INTO message_mailbox (message_id, mailbox_id, uid) VALUES (?, 1, ?)", i+1, uid)
-		if err != nil {
-			t.Fatalf("Failed to insert message_mailbox: %v", err)
-		}
-	}
-
-	result := ParseUIDSequenceSetWithDB("300:*", mailboxID, db)
-
-	if len(result) != 3 {
-		t.Errorf("Expected 3 UIDs (300, 400, 500), got %d: %v", len(result), result)
-	}
-}
-
-func TestParseUIDSequenceSetWithDB_EmptyMailbox(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	result := ParseUIDSequenceSetWithDB("100:200", mailboxID, db)
-
-	if len(result) != 0 {
-		t.Errorf("Expected 0 UIDs for empty mailbox, got %d", len(result))
-	}
-}
-
-func TestParseUIDSequenceSetWithDB_NonExistentUID(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	_, err = db.Exec("INSERT INTO messages (id, mailbox_id) VALUES (1, 1)")
-	if err != nil {
-		t.Fatalf("Failed to insert message: %v", err)
-	}
-	_, err = db.Exec("INSERT INTO message_mailbox (message_id, mailbox_id, uid) VALUES (1, 1, 100)")
-	if err != nil {
-		t.Fatalf("Failed to insert message_mailbox: %v", err)
-	}
-
-	result := ParseUIDSequenceSetWithDB("999", mailboxID, db)
-
-	if len(result) != 0 {
-		t.Errorf("Expected 0 UIDs for non-existent UID, got %d", len(result))
-	}
-}
-
-func TestParseUIDSequenceSetWithDB_MultipleSequences(t *testing.T) {
-	db := setupTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID := int64(1)
-
-	_, err := db.Exec("INSERT INTO mailboxes (id, name) VALUES (1, 'INBOX')")
-	if err != nil {
-		t.Fatalf("Failed to insert mailbox: %v", err)
-	}
-
-	uids := []int{100, 200, 300, 400}
-	for i, uid := range uids {
-		_, err = db.Exec("INSERT INTO messages (id, mailbox_id) VALUES (?, 1)", i+1)
-		if err != nil {
-			t.Fatalf("Failed to insert message: %v", err)
-		}
-		_, err = db.Exec("INSERT INTO message_mailbox (message_id, mailbox_id, uid) VALUES (?, 1, ?)", i+1, uid)
-		if err != nil {
-			t.Fatalf("Failed to insert message_mailbox: %v", err)
-		}
-	}
-
-	result := ParseUIDSequenceSetWithDB("100,300", mailboxID, db)
-
-	if len(result) != 2 {
-		t.Errorf("Expected 2 UIDs, got %d: %v", len(result), result)
-	}
-}
-
 func TestParseSequenceSet(t *testing.T) {
 	cases := []struct {
 		set   string
@@ -565,5 +367,26 @@ func TestParseSequenceSet(t *testing.T) {
 		if fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("ParseSequenceSet(%q, %d) = %v, want %v", c.set, c.total, got, c.want)
 		}
+	}
+}
+
+func TestUIDsInView(t *testing.T) {
+	state := &models.ClientState{UIDs: []int64{2, 5, 9}}
+	for set, want := range map[string]string{
+		"*":       "[9]", // the last UID in view, not a newer one in storage
+		"5:*":     "[5 9]",
+		"*:3":     "[5 9]",
+		"10:*":    "[9]",
+		"1,9,4":   "[9]",
+		"3:4":     "[]",
+		"9:5,2":   "[2 5 9]", // in order, whatever order the set gives
+		"1:5,2:9": "[2 5 9]", // overlapping parts once each
+	} {
+		if got := fmt.Sprint(UIDsInView(set, state)); got != want {
+			t.Errorf("UIDsInView(%q) = %s, want %s", set, got, want)
+		}
+	}
+	if got := UIDsInView("*", &models.ClientState{}); got != nil {
+		t.Errorf("empty view: got %v", got)
 	}
 }

@@ -378,17 +378,25 @@ func renameInboxPerUser(db *sql.DB, newName string) error {
 // Message management functions for per-user databases
 
 func AddMessageToMailboxPerUser(db *sql.DB, messageID, mailboxID int64, flags string, internalDate time.Time) error {
-	// Get next UID for this mailbox
-	uid, err := ReserveUIDsPerUser(db, mailboxID, 1)
+	// One transaction, so messages become visible in UID order: a session's view
+	// only picks up UIDs above the last one it has.
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
 
-	_, err = db.Exec(`
+	uid, err := ReserveUIDsPerUser(tx, mailboxID, 1)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`
 		INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date)
 		VALUES (?, ?, ?, ?, ?)
-	`, messageID, mailboxID, uid, flags, internalDate)
-	return err
+	`, messageID, mailboxID, uid, flags, internalDate); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func GetMessagesByMailboxPerUser(db *sql.DB, mailboxID int64) ([]int64, error) {
