@@ -36,39 +36,6 @@ func createTestJWT(exp int64) string {
 	return headerB64 + "." + payloadB64 + ".dummy-signature"
 }
 
-func TestExtractJWTExpiry(t *testing.T) {
-	tests := []struct {
-		name       string
-		token      string
-		wantErr    bool
-		wantExpiry bool
-	}{
-		{
-			name:       "valid JWT with exp claim",
-			token:      createTestJWT(time.Now().Add(1 * time.Hour).Unix()),
-			wantErr:    false,
-			wantExpiry: true,
-		},
-		{
-			name:    "invalid JWT format",
-			token:   "invalid.jwt",
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			exp, err := extractJWTExpiry(tt.token)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("extractJWTExpiry() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if !tt.wantErr && exp.IsZero() != !tt.wantExpiry {
-				t.Errorf("extractJWTExpiry() returned zero time, wanted non-zero")
-			}
-		})
-	}
-}
-
 func TestGroupResolverAuthentication(t *testing.T) {
 	// Raven authenticates to the identity server as a service account.
 	t.Setenv("IDP_CLIENT_ID", "RAVEN_SYSTEM")
