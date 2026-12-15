@@ -74,15 +74,15 @@ func (m *DBManager) GetUserDB(email string) (*sql.DB, error) {
 	}
 
 	// Open database
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := openSQLite(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open user database: %v", err)
 	}
 
-	// Enable foreign key constraints
-	if _, err = db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+	// sql.Open does not connect; ping so a database that cannot be opened fails here.
+	if err = db.Ping(); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("failed to enable foreign keys: %v", err)
+		return nil, fmt.Errorf("failed to open user database: %v", err)
 	}
 
 	// Initialize schema if this is a new database
@@ -103,13 +103,13 @@ func (m *DBManager) GetUserDB(email string) (*sql.DB, error) {
 func (m *DBManager) initSharedDB() error {
 	sharedPath := filepath.Join(m.basePath, "shared.db")
 
-	db, err := sql.Open("sqlite3", sharedPath)
+	db, err := openSQLite(sharedPath)
 	if err != nil {
 		return err
 	}
 
-	// Enable foreign key constraints
-	if _, err = db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+	// sql.Open does not connect; ping so a database that cannot be opened fails here.
+	if err = db.Ping(); err != nil {
 		_ = db.Close()
 		return err
 	}

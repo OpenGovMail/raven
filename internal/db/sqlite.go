@@ -16,13 +16,14 @@ import (
 
 // InitDB initializes the database with the new normalized schema
 func InitDB(file string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite3", file)
+	db, err := openSQLite(file)
 	if err != nil {
 		return nil, err
 	}
 
-	// Enable foreign key constraints
-	if _, err = db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+	// sql.Open does not connect; ping so a database that cannot be opened fails here.
+	if err = db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 
