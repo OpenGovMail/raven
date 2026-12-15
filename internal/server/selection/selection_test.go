@@ -210,8 +210,8 @@ func TestSelectCommand_StateTracking(t *testing.T) {
 	srv.HandleSelect(conn, "A008", []string{"A008", "SELECT", "INBOX"}, state)
 
 	// Verify state tracking fields are set
-	if state.LastMessageCount != 2 {
-		t.Errorf("Expected LastMessageCount to be 2, got: %d", state.LastMessageCount)
+	if len(state.UIDs) != 2 {
+		t.Errorf("Expected 2 messages in view, got: %v", state.UIDs)
 	}
 	if state.UIDValidity == 0 {
 		t.Error("UIDValidity should be set")
@@ -531,8 +531,8 @@ func TestCloseCommand_Success(t *testing.T) {
 		Username:          "testuser",
 		SelectedMailboxID: mailboxID,
 		SelectedFolder:    "INBOX",
-		LastMessageCount:  1,
-		LastRecentCount:   1,
+		ViewMailboxID:     mailboxID,
+		UIDs:              []int64{1},
 		UIDValidity:       123,
 		UIDNext:           456,
 	}
@@ -551,11 +551,8 @@ func TestCloseCommand_Success(t *testing.T) {
 	if state.SelectedFolder != "" {
 		t.Error("SelectedFolder should be empty after CLOSE")
 	}
-	if state.LastMessageCount != 0 {
-		t.Error("LastMessageCount should be 0 after CLOSE")
-	}
-	if state.LastRecentCount != 0 {
-		t.Error("LastRecentCount should be 0 after CLOSE")
+	if state.UIDs != nil || state.ViewMailboxID != 0 {
+		t.Error("View should be cleared after CLOSE")
 	}
 	if state.UIDValidity != 0 {
 		t.Error("UIDValidity should be 0 after CLOSE")
@@ -652,8 +649,8 @@ func TestUnselectCommand_Success(t *testing.T) {
 		Username:          "testuser",
 		SelectedMailboxID: mailboxID,
 		SelectedFolder:    "INBOX",
-		LastMessageCount:  1,
-		LastRecentCount:   1,
+		ViewMailboxID:     mailboxID,
+		UIDs:              []int64{1},
 		UIDValidity:       123,
 		UIDNext:           456,
 	}
@@ -672,11 +669,8 @@ func TestUnselectCommand_Success(t *testing.T) {
 	if state.SelectedFolder != "" {
 		t.Error("SelectedFolder should be empty after UNSELECT")
 	}
-	if state.LastMessageCount != 0 {
-		t.Error("LastMessageCount should be 0 after UNSELECT")
-	}
-	if state.LastRecentCount != 0 {
-		t.Error("LastRecentCount should be 0 after UNSELECT")
+	if state.UIDs != nil || state.ViewMailboxID != 0 {
+		t.Error("View should be cleared after UNSELECT")
 	}
 	if state.UIDValidity != 0 {
 		t.Error("UIDValidity should be 0 after UNSELECT")
@@ -731,8 +725,8 @@ func TestUnselectCommand_ExtraArguments(t *testing.T) {
 		Username:          "testuser",
 		SelectedMailboxID: mailboxID,
 		SelectedFolder:    "INBOX",
-		LastMessageCount:  1,
-		LastRecentCount:   1,
+		ViewMailboxID:     mailboxID,
+		UIDs:              []int64{1},
 		UIDValidity:       123,
 		UIDNext:           456,
 	}
@@ -749,7 +743,7 @@ func TestUnselectCommand_ExtraArguments(t *testing.T) {
 	if state.SelectedFolder != "INBOX" {
 		t.Errorf("Expected SelectedFolder to remain INBOX, got: %s", state.SelectedFolder)
 	}
-	if state.LastMessageCount != 1 || state.LastRecentCount != 1 || state.UIDValidity != 123 || state.UIDNext != 456 {
+	if len(state.UIDs) != 1 || state.UIDValidity != 123 || state.UIDNext != 456 {
 		t.Error("Expected mailbox tracking state to remain unchanged after BAD UNSELECT")
 	}
 }

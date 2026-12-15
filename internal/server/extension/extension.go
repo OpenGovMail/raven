@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"raven/internal/blobstorage"
-	"raven/internal/db"
 	"raven/internal/models"
+	"raven/internal/server/utils"
 )
 
 // ServerDeps defines the dependencies that extension handlers need from the server
@@ -39,52 +39,7 @@ func HandleNoop(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 			return
 		}
 
-		// Get current mailbox state using new schema
-		currentCount, err := db.GetMessageCountPerUser(userDB, state.SelectedMailboxID)
-		if err != nil {
-			// If there's a database error, just complete normally
-			deps.SendResponse(conn, fmt.Sprintf("%s OK NOOP completed", tag))
-			return
-		}
-
-		currentRecent, err := db.GetRecentCountPerUser(userDB, state.SelectedMailboxID)
-		if err != nil {
-			currentRecent = 0
-		}
-
-		// Debug logging
-		fmt.Printf("NOOP Debug: mailbox_id=%d, lastCount=%d, currentCount=%d, lastRecent=%d, currentRecent=%d\n",
-			state.SelectedMailboxID, state.LastMessageCount, currentCount, state.LastRecentCount, currentRecent)
-
-		// Check for new messages (EXISTS response)
-		if currentCount > state.LastMessageCount {
-			deps.SendResponse(conn, fmt.Sprintf("* %d EXISTS", currentCount))
-			deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", currentRecent))
-		}
-
-		// Check for expunged (deleted) messages
-		if currentCount < state.LastMessageCount {
-			// Send EXPUNGE for each deleted message
-			// Note: In a real implementation, you'd track which specific messages
-			// were expunged. Here we send generic expunge notifications.
-			for i := state.LastMessageCount; i > currentCount; i-- {
-				deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", i))
-			}
-		}
-
-		// Check for flag changes (simplified - just report recent count changes)
-		if currentRecent != state.LastRecentCount && currentCount == state.LastMessageCount {
-			// Messages exist but recent count changed (flags were modified)
-			// In a full implementation, you'd send FETCH responses with updated flags
-			// For now, we send an informational message
-			if currentRecent > 0 {
-				deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", currentRecent))
-			}
-		}
-
-		// Update state tracking
-		state.LastMessageCount = currentCount
-		state.LastRecentCount = currentRecent
+		_ = utils.SyncView(userDB, state, func(r string) { deps.SendResponse(conn, r) }, true)
 	}
 
 	// Always complete successfully per RFC 3501
@@ -122,46 +77,12 @@ func HandleIdle(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		return
 	}
 
-	// Track previous state of the folder using new schema
-	prevCount, _ := db.GetMessageCountPerUser(userDB, state.SelectedMailboxID)
-	prevRecent, _ := db.GetRecentCountPerUser(userDB, state.SelectedMailboxID)
-	prevUnseen, _ := db.GetUnseenCountPerUser(userDB, state.SelectedMailboxID)
-
+	send := func(r string) { deps.SendResponse(conn, r) }
+	_ = utils.SyncView(userDB, state, send, true)
 	for {
 		// Poll every 500ms for changes to ensure responsive notifications
 		time.Sleep(500 * time.Millisecond)
-
-		// Check current mailbox state using new schema
-		count, _ := db.GetMessageCountPerUser(userDB, state.SelectedMailboxID)
-		recent, _ := db.GetRecentCountPerUser(userDB, state.SelectedMailboxID)
-		unseen, _ := db.GetUnseenCountPerUser(userDB, state.SelectedMailboxID)
-
-		// Notify about new messages
-		if count > prevCount {
-			deps.SendResponse(conn, fmt.Sprintf("* %d EXISTS", count))
-			deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", recent))
-		}
-
-		// Notify about expunged (deleted) messages
-		if count < prevCount {
-			for i := prevCount; i > count; i-- {
-				deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", i))
-			}
-		}
-
-		if recent != prevRecent && count == prevCount && recent > 0 {
-			deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", recent))
-		}
-
-		// Notify about unseen count change
-		if unseen != prevUnseen {
-			deps.SendResponse(conn, fmt.Sprintf("* OK [UNSEEN %d] Message %d is first unseen", unseen, unseen))
-		}
-
-		// Update cached values
-		prevCount = count
-		prevRecent = recent
-		prevUnseen = unseen
+		_ = utils.SyncView(userDB, state, send, true)
 
 		// Check if client sent DONE (non-blocking read)
 		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))

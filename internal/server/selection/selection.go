@@ -10,6 +10,7 @@ import (
 	"raven/internal/blobstorage"
 	"raven/internal/db"
 	"raven/internal/models"
+	"raven/internal/server/utils"
 )
 
 // ServerDeps defines the dependencies that selection handlers need from the server
@@ -91,33 +92,30 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	cmd := strings.ToUpper(parts[1])
 	isExamine := (cmd == "EXAMINE")
 
-	// Read message and recent counts using the actual \Recent flag, not unseen messages.
-	// For read-write SELECT, consume \Recent atomically in one transaction before writing
-	// responses so deliveries arriving concurrently do not lose their \Recent flag.
-	var count, recent int
-	if isExamine {
-		count, err = db.GetMessageCountPerUser(targetDB, mailboxID)
+	// Read-write SELECT clears \Recent in the same transaction that counts it, so
+	// a message delivered meanwhile keeps its flag.
+	var recent int
+	if !isExamine {
+		_, recent, err = db.ConsumeMailboxSelectCountsPerUser(targetDB, mailboxID)
 		if err != nil {
-			count = 0
+			log.Printf("Failed to clear \\Recent flags for mailbox %d: %v", mailboxID, err)
 		}
+	}
+	if isExamine || err != nil {
 		recent, err = db.GetRecentCountPerUser(targetDB, mailboxID)
 		if err != nil {
 			recent = 0
 		}
-	} else {
-		count, recent, err = db.ConsumeMailboxSelectCountsPerUser(targetDB, mailboxID)
-		if err != nil {
-			log.Printf("Failed to clear \\Recent flags for mailbox %d: %v", mailboxID, err)
-			count, err = db.GetMessageCountPerUser(targetDB, mailboxID)
-			if err != nil {
-				count = 0
-			}
-			recent, err = db.GetRecentCountPerUser(targetDB, mailboxID)
-			if err != nil {
-				recent = 0
-			}
-		}
 	}
+
+	// Load the view after \Recent is cleared, or the next NOOP reports that as a flag change.
+	utils.ResetView(state)
+	if err := utils.SyncView(targetDB, state, nil, false); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO Server error: cannot read mailbox", tag))
+		return
+	}
+	count := len(state.UIDs)
+	recent = min(recent, count) // a message expunged between the two reads
 
 	// Get the first unseen message sequence number (RFC 3501 requirement)
 	var unseenSeqNum int
@@ -132,10 +130,6 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	`
 	err = targetDB.QueryRow(query, mailboxID).Scan(&unseenSeqNum)
 	hasUnseen := (err == nil && unseenSeqNum > 0)
-
-	// Initialize state tracking for NOOP and other commands
-	state.LastMessageCount = count
-	state.LastRecentCount = recent
 
 	// Send REQUIRED untagged responses in the correct order per RFC 3501
 	// For SELECT: FLAGS, EXISTS, RECENT
@@ -242,10 +236,9 @@ func HandleClose(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 	}
 
 	// Return to authenticated state by clearing the selected mailbox
+	utils.ResetView(state)
 	state.SelectedFolder = ""
 	state.SelectedMailboxID = 0
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 	state.UIDValidity = 0
 	state.UIDNext = 0
 
@@ -273,11 +266,10 @@ func HandleUnselect(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 	}
 
 	// Close mailbox without expunging messages
+	utils.ResetView(state)
 	state.SelectedFolder = ""
 	state.SelectedMailboxID = 0
 	// Reset state tracking
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 	state.UIDValidity = 0
 	state.UIDNext = 0
 	deps.SendResponse(conn, fmt.Sprintf("%s OK UNSELECT completed", tag))

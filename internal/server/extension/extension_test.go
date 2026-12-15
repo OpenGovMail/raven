@@ -64,8 +64,6 @@ func TestNoopCommand_RejectsArgumentsWithSelectedMailbox(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 
 	conn := server.NewMockConn()
 	srv.HandleNoop(conn, "N005", []string{"N005", "NOOP", "extra"}, state)
@@ -74,11 +72,8 @@ func TestNoopCommand_RejectsArgumentsWithSelectedMailbox(t *testing.T) {
 	if response != "N005 BAD NOOP takes no arguments\r\n" {
 		t.Errorf("Expected only the exact BAD reply, got: %q", response)
 	}
-	if state.LastMessageCount != 0 {
-		t.Errorf("NOOP with arguments must not poll the mailbox, LastMessageCount changed to %d", state.LastMessageCount)
-	}
-	if state.LastRecentCount != 0 {
-		t.Errorf("NOOP with arguments must not poll the mailbox, LastRecentCount changed to %d", state.LastRecentCount)
+	if state.UIDs != nil {
+		t.Errorf("NOOP with arguments must not poll the mailbox, view changed to %v", state.UIDs)
 	}
 }
 
@@ -118,8 +113,6 @@ func TestNoopCommand_WithSelectedFolder(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 
 	srv.HandleNoop(conn, "N003", []string{"N003", "NOOP"}, state)
 
@@ -250,8 +243,6 @@ func TestNoopCommand_StateTracking(t *testing.T) {
 	// Setup with selected mailbox
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 
 	srv.HandleNoop(conn, "TRACK", []string{"TRACK", "NOOP"}, state)
 
@@ -267,7 +258,7 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	// Insert test messages into INBOX: 2 messages beyond LastMessageCount (EXISTS delta = 2),
+	// Insert test messages into INBOX: 2 messages the client has not seen (EXISTS delta = 2),
 	// but only 1 message carries \Recent (stored recent count = 1).
 	dbMgr := srv.GetDBManager().(*db.DBManager)
 	server.InsertTestMail(t, dbMgr, "testuser", "Test 1", "sender@test.com", "testuser@localhost", "INBOX")
@@ -279,8 +270,8 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	// Setup state with lower message count
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 1 // Simulate that client knows about 1 message (delta = 2)
-	state.LastRecentCount = 0
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{1} // Simulate that client knows about 1 message
 
 	srv.HandleNoop(conn, "NEW", []string{"NEW", "NOOP"}, state)
 
@@ -305,11 +296,8 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	}
 
 	// State should be updated
-	if state.LastMessageCount != 3 {
-		t.Errorf("Expected LastMessageCount=3, got %d", state.LastMessageCount)
-	}
-	if state.LastRecentCount != 1 {
-		t.Errorf("Expected LastRecentCount=1, got %d", state.LastRecentCount)
+	if len(state.UIDs) != 3 {
+		t.Errorf("Expected 3 messages in view, got %v", state.UIDs)
 	}
 }
 
@@ -326,8 +314,8 @@ func TestNoopCommand_ExpungedMessages(t *testing.T) {
 	// Setup state with higher message count (simulate messages were deleted)
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 5 // Client thinks there are 5 messages
-	state.LastRecentCount = 0
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{1, 2, 3, 4, 5} // Client thinks there are 5 messages
 
 	srv.HandleNoop(conn, "EXP", []string{"EXP", "NOOP"}, state)
 
@@ -344,8 +332,8 @@ func TestNoopCommand_ExpungedMessages(t *testing.T) {
 	}
 
 	// State should be updated to current count
-	if state.LastMessageCount != 1 {
-		t.Errorf("Expected LastMessageCount=1, got %d", state.LastMessageCount)
+	if len(state.UIDs) != 1 {
+		t.Errorf("Expected 1 message in view, got %v", state.UIDs)
 	}
 }
 
@@ -363,8 +351,8 @@ func TestNoopCommand_FlagChanges(t *testing.T) {
 	// Setup state with same count but different recent count
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 2 // Same as current
-	state.LastRecentCount = 0  // Different from current (unseen count)
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{1, 2} // Same as current
 
 	srv.HandleNoop(conn, "FLAG", []string{"FLAG", "NOOP"}, state)
 
@@ -397,8 +385,8 @@ func TestNoopCommand_WithMessages(t *testing.T) {
 	// Setup state
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{} // Client has seen an empty mailbox
 
 	conn := server.NewMockConn()
 	srv.HandleNoop(conn, "MSG", []string{"MSG", "NOOP"}, state)
