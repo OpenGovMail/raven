@@ -511,6 +511,40 @@ func TestStoreCommand_NoRecentFlag(t *testing.T) {
 	}
 }
 
+// TestStoreCommand_FlagsPreservesRecent tests that STORE FLAGS preserves server-managed \Recent
+func TestStoreCommand_FlagsPreservesRecent(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	msgID := server.InsertTestMail(t, database, "testuser", "Test", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", msgID, `\Recent`)
+
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+	}
+	userDB := server.GetUserDBByID(t, database, state.UserID)
+
+	srv.HandleStore(conn, "S012B", []string{"S012B", "STORE", "1", "FLAGS", "(\\Seen)"}, state)
+
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, mailboxID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to query flags: %v", err)
+	}
+	if !strings.Contains(flags, `\Recent`) {
+		t.Errorf("Expected \\Recent to be preserved by STORE FLAGS, got: %q", flags)
+	}
+	if !strings.Contains(flags, `\Seen`) {
+		t.Errorf("Expected \\Seen to be set by STORE FLAGS, got: %q", flags)
+	}
+}
+
 // TestStoreCommand_EmptyFlags tests STORE FLAGS with empty flag list
 func TestStoreCommand_EmptyFlags(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)

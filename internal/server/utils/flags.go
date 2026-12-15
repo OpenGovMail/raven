@@ -17,9 +17,19 @@ func CalculateNewFlags(currentFlags string, newFlags []string, operation string)
 	switch operation {
 	case "FLAGS":
 		// Replace all flags (except \Recent which server manages)
+		wasRecent := false
+		for flag := range flagMap {
+			if strings.EqualFold(flag, `\Recent`) {
+				wasRecent = true
+				break
+			}
+		}
 		flagMap = make(map[string]bool)
+		if wasRecent {
+			flagMap[`\Recent`] = true
+		}
 		for _, flag := range newFlags {
-			if flag != "\\Recent" {
+			if !strings.EqualFold(flag, `\Recent`) {
 				flagMap[flag] = true
 			}
 		}
@@ -27,7 +37,7 @@ func CalculateNewFlags(currentFlags string, newFlags []string, operation string)
 	case "+FLAGS":
 		// Add flags
 		for _, flag := range newFlags {
-			if flag != "\\Recent" {
+			if !strings.EqualFold(flag, `\Recent`) {
 				flagMap[flag] = true
 			}
 		}
@@ -35,7 +45,7 @@ func CalculateNewFlags(currentFlags string, newFlags []string, operation string)
 	case "-FLAGS":
 		// Remove flags
 		for _, flag := range newFlags {
-			if flag != "\\Recent" {
+			if !strings.EqualFold(flag, `\Recent`) {
 				delete(flagMap, flag)
 			}
 		}
@@ -54,11 +64,11 @@ func CalculateNewFlags(currentFlags string, newFlags []string, operation string)
 func WithRecentFlag(flags string) string {
 	kept := make([]string, 0, len(strings.Fields(flags))+1)
 	for _, flag := range strings.Fields(flags) {
-		if flag != "\\Recent" {
+		if !strings.EqualFold(flag, `\Recent`) {
 			kept = append(kept, flag)
 		}
 	}
-	kept = append(kept, "\\Recent")
+	kept = append(kept, `\Recent`)
 	return strings.Join(kept, " ")
 }
 

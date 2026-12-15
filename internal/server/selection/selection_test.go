@@ -247,13 +247,45 @@ func TestSelectCommand_ClearsRecentAfterReporting(t *testing.T) {
 		t.Errorf("Expected 1 RECENT, got: %s", response)
 	}
 
-	userDB := server.GetUserDB(t, srv, "testuser")
-	var recent int
-	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox WHERE flags LIKE '%\Recent%'`).Scan(&recent); err != nil {
-		t.Fatalf("Failed to count recent flags: %v", err)
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, messageID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to query flags: %v", err)
 	}
-	if recent != 0 {
-		t.Errorf("Expected recent flags cleared after SELECT, got %d", recent)
+	if strings.Contains(flags, `\Recent`) {
+		t.Errorf("Expected recent flag cleared after SELECT, got %q", flags)
+	}
+}
+
+func TestExamineCommand_LeavesRecentIntact(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	messageID := server.InsertTestMail(t, database, "testuser", "Recent", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", messageID, `\Recent`)
+
+	state := &models.ClientState{
+		Authenticated: true,
+		UserID:        userID,
+		Username:      "testuser",
+	}
+
+	srv.HandleExamine(conn, "A013", []string{"A013", "EXAMINE", "INBOX"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected 1 RECENT, got: %s", response)
+	}
+
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, messageID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to query flags: %v", err)
+	}
+	if !strings.Contains(flags, `\Recent`) {
+		t.Errorf("Expected recent flag to remain after EXAMINE, got %q", flags)
 	}
 }
 

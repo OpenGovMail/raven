@@ -3,6 +3,7 @@ package selection
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 
@@ -130,7 +131,9 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", recent))
 
 	if !isExamine {
-		_ = db.ClearRecentFlagsPerUser(targetDB, mailboxID)
+		if err := db.ClearRecentFlagsPerUser(targetDB, mailboxID); err != nil {
+			log.Printf("Failed to clear \\Recent flags for mailbox %d: %v", mailboxID, err)
+		}
 	}
 
 	// Send REQUIRED OK untagged responses
