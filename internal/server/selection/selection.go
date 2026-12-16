@@ -87,16 +87,36 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	state.UIDValidity = uidValidity
 	state.UIDNext = uidNext
 
-	// Get message count using new schema
-	count, err := db.GetMessageCountPerUser(targetDB, mailboxID)
-	if err != nil {
-		count = 0
-	}
+	// Determine if this is SELECT or EXAMINE
+	cmd := strings.ToUpper(parts[1])
+	isExamine := (cmd == "EXAMINE")
 
-	// Get recent count using the actual \Recent flag, not unseen messages.
-	recent, err := db.GetRecentCountPerUser(targetDB, mailboxID)
-	if err != nil {
-		recent = 0
+	// Read message and recent counts using the actual \Recent flag, not unseen messages.
+	// For read-write SELECT, consume \Recent atomically in one transaction before writing
+	// responses so deliveries arriving concurrently do not lose their \Recent flag.
+	var count, recent int
+	if isExamine {
+		count, err = db.GetMessageCountPerUser(targetDB, mailboxID)
+		if err != nil {
+			count = 0
+		}
+		recent, err = db.GetRecentCountPerUser(targetDB, mailboxID)
+		if err != nil {
+			recent = 0
+		}
+	} else {
+		count, recent, err = db.ConsumeMailboxSelectCountsPerUser(targetDB, mailboxID)
+		if err != nil {
+			log.Printf("Failed to clear \\Recent flags for mailbox %d: %v", mailboxID, err)
+			count, err = db.GetMessageCountPerUser(targetDB, mailboxID)
+			if err != nil {
+				count = 0
+			}
+			recent, err = db.GetRecentCountPerUser(targetDB, mailboxID)
+			if err != nil {
+				recent = 0
+			}
+		}
 	}
 
 	// Get the first unseen message sequence number (RFC 3501 requirement)
@@ -117,10 +137,6 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	state.LastMessageCount = count
 	state.LastRecentCount = recent
 
-	// Determine if this is SELECT or EXAMINE
-	cmd := strings.ToUpper(parts[1])
-	isExamine := (cmd == "EXAMINE")
-
 	// Send REQUIRED untagged responses in the correct order per RFC 3501
 	// For SELECT: FLAGS, EXISTS, RECENT
 	// For EXAMINE: EXISTS, RECENT, then FLAGS (per RFC 3501 example)
@@ -129,12 +145,6 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	}
 	deps.SendResponse(conn, fmt.Sprintf("* %d EXISTS", count))
 	deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", recent))
-
-	if !isExamine {
-		if err := db.ClearRecentFlagsPerUser(targetDB, mailboxID); err != nil {
-			log.Printf("Failed to clear \\Recent flags for mailbox %d: %v", mailboxID, err)
-		}
-	}
 
 	// Send REQUIRED OK untagged responses
 	if hasUnseen {

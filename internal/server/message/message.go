@@ -1103,14 +1103,7 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		}
 
 		// Prepare flags for copy - preserve existing flags and add \Recent
-		copyFlags := flags
-		if !strings.Contains(copyFlags, `\Recent`) {
-			if copyFlags == "" {
-				copyFlags = `\Recent`
-			} else {
-				copyFlags = copyFlags + ` \Recent`
-			}
-		}
+		copyFlags := utils.WithRecentFlag(flags)
 
 		// Insert message into destination mailbox
 		_, err = tx.Exec(`
@@ -1174,11 +1167,12 @@ func MoveMessageToMailbox(userDB *sql.DB, messageID int64, sourceMailboxID int64
 		return fmt.Errorf("failed to get next UID: %w", err)
 	}
 
-	// Insert message into destination mailbox (preserve flags and internal date)
+	// Insert message into destination mailbox (preserve flags and internal date, marking arrival as \Recent)
+	destFlags := utils.WithRecentFlag(flags)
 	_, err = tx.Exec(`
 		INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date, previous_mailbox_id)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, messageID, destMailboxID, nextUID, flags, internalDate, previousMailboxID)
+	`, messageID, destMailboxID, nextUID, destFlags, internalDate, previousMailboxID)
 
 	if err != nil {
 		return fmt.Errorf("failed to insert into destination: %w", err)
