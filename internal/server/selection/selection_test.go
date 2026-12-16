@@ -486,7 +486,7 @@ func TestCloseCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleClose(conn, "C001", state)
+	srv.HandleClose(conn, "C001", []string{"C001", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C001 NO Please authenticate first") {
@@ -507,7 +507,7 @@ func TestCloseCommand_NoMailboxSelected(t *testing.T) {
 		SelectedMailboxID: 0, // No mailbox selected
 	}
 
-	srv.HandleClose(conn, "C002", state)
+	srv.HandleClose(conn, "C002", []string{"C002", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C002 NO No mailbox selected") {
@@ -537,7 +537,7 @@ func TestCloseCommand_Success(t *testing.T) {
 		UIDNext:           456,
 	}
 
-	srv.HandleClose(conn, "C003", state)
+	srv.HandleClose(conn, "C003", []string{"C003", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C003 OK CLOSE completed") {
@@ -587,7 +587,7 @@ func TestCloseCommand_NoExpungeResponses(t *testing.T) {
 		SelectedFolder:    "INBOX",
 	}
 
-	srv.HandleClose(conn, "C004", state)
+	srv.HandleClose(conn, "C004", []string{"C004", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	// Per RFC 3501, CLOSE should not send EXPUNGE responses
@@ -607,7 +607,7 @@ func TestUnselectCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleUnselect(conn, "U001", state)
+	srv.HandleUnselect(conn, "U001", []string{"U001", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "U001 NO Please authenticate first") {
@@ -628,7 +628,7 @@ func TestUnselectCommand_NoMailboxSelected(t *testing.T) {
 		SelectedMailboxID: 0, // No mailbox selected
 	}
 
-	srv.HandleUnselect(conn, "U002", state)
+	srv.HandleUnselect(conn, "U002", []string{"U002", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "U002 NO No folder selected") {
@@ -658,7 +658,7 @@ func TestUnselectCommand_Success(t *testing.T) {
 		UIDNext:           456,
 	}
 
-	srv.HandleUnselect(conn, "U003", state)
+	srv.HandleUnselect(conn, "U003", []string{"U003", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "U003 OK UNSELECT completed") {
@@ -708,12 +708,49 @@ func TestUnselectCommand_NoExpunge(t *testing.T) {
 		SelectedFolder:    "INBOX",
 	}
 
-	srv.HandleUnselect(conn, "U004", state)
+	srv.HandleUnselect(conn, "U004", []string{"U004", "UNSELECT"}, state)
 
 	response := conn.GetWrittenData()
 	// UNSELECT should not expunge messages (unlike CLOSE)
 	if strings.Contains(response, "EXPUNGE") {
 		t.Errorf("UNSELECT should not send EXPUNGE responses, got: %s", response)
+	}
+}
+
+func TestUnselectCommand_ExtraArguments(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+		SelectedFolder:    "INBOX",
+		LastMessageCount:  1,
+		LastRecentCount:   1,
+		UIDValidity:       123,
+		UIDNext:           456,
+	}
+
+	srv.HandleUnselect(conn, "A1", []string{"A1", "UNSELECT", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD UNSELECT takes no arguments") {
+		t.Errorf("Expected BAD response for extra arguments, got: %s", response)
+	}
+	if state.SelectedMailboxID != mailboxID {
+		t.Errorf("Expected SelectedMailboxID to remain %d, got: %d", mailboxID, state.SelectedMailboxID)
+	}
+	if state.SelectedFolder != "INBOX" {
+		t.Errorf("Expected SelectedFolder to remain INBOX, got: %s", state.SelectedFolder)
+	}
+	if state.LastMessageCount != 1 || state.LastRecentCount != 1 || state.UIDValidity != 123 || state.UIDNext != 456 {
+		t.Error("Expected mailbox tracking state to remain unchanged after BAD UNSELECT")
 	}
 }
 
@@ -755,7 +792,7 @@ func TestCloseCommand_DeletesMarkedMessages(t *testing.T) {
 		t.Fatalf("Expected 3 messages before CLOSE, got %d", countBefore)
 	}
 
-	srv.HandleClose(conn, "C005", state)
+	srv.HandleClose(conn, "C005", []string{"C005", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "C005 OK CLOSE completed") {
@@ -842,7 +879,7 @@ func TestCloseCommand_DatabaseError(t *testing.T) {
 		SelectedFolder:    "INBOX",
 	}
 
-	srv.HandleClose(conn, "C006", state)
+	srv.HandleClose(conn, "C006", []string{"C006", "CLOSE"}, state)
 
 	response := conn.GetWrittenData()
 	// Should complete even with DB error (per implementation)

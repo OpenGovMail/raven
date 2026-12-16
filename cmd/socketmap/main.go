@@ -4,6 +4,7 @@ import (
 	"log"
 	"time"
 
+	"raven/internal/conf"
 	"raven/internal/socketmap/cache"
 	"raven/internal/socketmap/config"
 	"raven/internal/socketmap/server"
@@ -20,11 +21,22 @@ func main() {
 	// Load configuration
 	cfg := config.Load()
 
+	// The mail domains each organization unit owns come from raven.yaml. Without them every
+	// domain would answer NOTFOUND and mail would bounce, so a missing or invalid mapping
+	// stops the service instead.
+	ravenCfg, err := conf.LoadConfig()
+	if err != nil {
+		log.Fatalf("✗ Failed to load raven.yaml for organization_unit_domains: %v", err)
+	}
+	if ravenCfg.MailDomains.Len() == 0 {
+		log.Printf("⚠ organization_unit_domains is empty: every domain will answer NOTFOUND")
+	}
+	thunder.SetMailDomains(ravenCfg.MailDomains)
+
 	// Authenticate with Thunder at startup with retry logic
 	log.Println("┌─ Thunder Authentication ─────────")
 
 	var auth *thunder.Auth
-	var err error
 	maxRetries := 5
 	retryDelay := 2 * time.Second
 
@@ -80,6 +92,7 @@ func main() {
 	log.Printf("  • Thunder Host: %s:%s", cfg.ThunderHost, cfg.ThunderPort)
 	log.Printf("  • Cache TTL: %d seconds", cfg.CacheTTLSeconds)
 	log.Printf("  • Token Refresh: %d seconds", cfg.TokenRefreshSeconds)
+	log.Printf("  • Mail domains: %d", ravenCfg.MailDomains.Len())
 	log.Println("")
 
 	// Create and start server

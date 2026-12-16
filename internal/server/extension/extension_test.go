@@ -21,7 +21,7 @@ func TestNoopCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleNoop(conn, "N001", state)
+	srv.HandleNoop(conn, "N001", []string{"N001", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -38,6 +38,50 @@ func TestNoopCommand_Unauthenticated(t *testing.T) {
 	}
 }
 
+// TestNoopCommand_RejectsArguments tests NOOP with extra arguments
+func TestNoopCommand_RejectsArguments(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := &models.ClientState{}
+
+	srv.HandleNoop(conn, "N004", []string{"N004", "NOOP", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "N004 BAD NOOP takes no arguments") {
+		t.Errorf("Expected BAD response for extra arguments, got: %s", response)
+	}
+	if strings.Contains(response, "OK NOOP completed") {
+		t.Errorf("NOOP with extra arguments should not complete OK, got: %s", response)
+	}
+}
+
+// TestNoopCommand_RejectsArgumentsWithSelectedMailbox verifies argument validation runs before mailbox polling.
+func TestNoopCommand_RejectsArgumentsWithSelectedMailbox(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	dbMgr := srv.GetDBManager().(*db.DBManager)
+	server.InsertTestMail(t, dbMgr, "testuser", "Test 1", "sender@test.com", "testuser@localhost", "INBOX")
+
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+	state.SelectedFolder = "INBOX"
+	state.SelectedMailboxID = 1
+	state.LastMessageCount = 0
+	state.LastRecentCount = 0
+
+	conn := server.NewMockConn()
+	srv.HandleNoop(conn, "N005", []string{"N005", "NOOP", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if response != "N005 BAD NOOP takes no arguments\r\n" {
+		t.Errorf("Expected only the exact BAD reply, got: %q", response)
+	}
+	if state.LastMessageCount != 0 {
+		t.Errorf("NOOP with arguments must not poll the mailbox, LastMessageCount changed to %d", state.LastMessageCount)
+	}
+	if state.LastRecentCount != 0 {
+		t.Errorf("NOOP with arguments must not poll the mailbox, LastRecentCount changed to %d", state.LastRecentCount)
+	}
+}
+
 // TestNoopCommand_AuthenticatedNoFolder tests NOOP when authenticated but no folder selected
 func TestNoopCommand_AuthenticatedNoFolder(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)
@@ -48,7 +92,7 @@ func TestNoopCommand_AuthenticatedNoFolder(t *testing.T) {
 		SelectedFolder: "",
 	}
 
-	srv.HandleNoop(conn, "N002", state)
+	srv.HandleNoop(conn, "N002", []string{"N002", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -77,7 +121,7 @@ func TestNoopCommand_WithSelectedFolder(t *testing.T) {
 	state.LastMessageCount = 0
 	state.LastRecentCount = 0
 
-	srv.HandleNoop(conn, "N003", state)
+	srv.HandleNoop(conn, "N003", []string{"N003", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -124,7 +168,7 @@ func TestNoopCommand_AlwaysSucceeds(t *testing.T) {
 			srv := server.SetupTestServerSimple(t)
 			conn := server.NewMockConn()
 
-			srv.HandleNoop(conn, tc.tag, tc.state)
+			srv.HandleNoop(conn, tc.tag, []string{tc.tag, "NOOP"}, tc.state)
 
 			response := conn.GetWrittenData()
 
@@ -148,7 +192,7 @@ func TestNoopCommand_ResponseFormat(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNoop(conn, "FORMAT", state)
+	srv.HandleNoop(conn, "FORMAT", []string{"FORMAT", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -185,7 +229,7 @@ func TestNoopCommand_TagHandling(t *testing.T) {
 			conn := server.NewMockConn()
 			state := &models.ClientState{Authenticated: false}
 
-			srv.HandleNoop(conn, tc.tag, state)
+			srv.HandleNoop(conn, tc.tag, []string{tc.tag, "NOOP"}, state)
 
 			response := conn.GetWrittenData()
 			expectedOK := tc.expectedTag + " OK NOOP completed"
@@ -209,7 +253,7 @@ func TestNoopCommand_StateTracking(t *testing.T) {
 	state.LastMessageCount = 0
 	state.LastRecentCount = 0
 
-	srv.HandleNoop(conn, "TRACK", state)
+	srv.HandleNoop(conn, "TRACK", []string{"TRACK", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 	if !strings.Contains(response, "TRACK OK NOOP completed") {
@@ -238,7 +282,7 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	state.LastMessageCount = 1 // Simulate that client knows about 1 message (delta = 2)
 	state.LastRecentCount = 0
 
-	srv.HandleNoop(conn, "NEW", state)
+	srv.HandleNoop(conn, "NEW", []string{"NEW", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -285,7 +329,7 @@ func TestNoopCommand_ExpungedMessages(t *testing.T) {
 	state.LastMessageCount = 5 // Client thinks there are 5 messages
 	state.LastRecentCount = 0
 
-	srv.HandleNoop(conn, "EXP", state)
+	srv.HandleNoop(conn, "EXP", []string{"EXP", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -322,7 +366,7 @@ func TestNoopCommand_FlagChanges(t *testing.T) {
 	state.LastMessageCount = 2 // Same as current
 	state.LastRecentCount = 0  // Different from current (unseen count)
 
-	srv.HandleNoop(conn, "FLAG", state)
+	srv.HandleNoop(conn, "FLAG", []string{"FLAG", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -357,7 +401,7 @@ func TestNoopCommand_WithMessages(t *testing.T) {
 	state.LastRecentCount = 0
 
 	conn := server.NewMockConn()
-	srv.HandleNoop(conn, "MSG", state)
+	srv.HandleNoop(conn, "MSG", []string{"MSG", "NOOP"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -382,7 +426,7 @@ func TestIdleCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleIdle(conn, "I001", state)
+	srv.HandleIdle(conn, "I001", []string{"I001", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -399,7 +443,7 @@ func TestIdleCommand_NoFolderSelected(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 	state.SelectedMailboxID = 0
 
-	srv.HandleIdle(conn, "I002", state)
+	srv.HandleIdle(conn, "I002", []string{"I002", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -423,7 +467,7 @@ func TestIdleCommand_EntersIdleMode(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "I003", state)
+	srv.HandleIdle(conn, "I003", []string{"I003", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -446,7 +490,7 @@ func TestIdleCommand_ResponseFormat(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleIdle(conn, "I004", state)
+	srv.HandleIdle(conn, "I004", []string{"I004", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -481,7 +525,7 @@ func TestIdleCommand_TagHandling(t *testing.T) {
 				Authenticated: false,
 			}
 
-			srv.HandleIdle(conn, tc.tag, state)
+			srv.HandleIdle(conn, tc.tag, []string{tc.tag, "IDLE"}, state)
 
 			response := conn.GetWrittenData()
 
@@ -523,7 +567,7 @@ func TestIdleCommand_ErrorHandling(t *testing.T) {
 			srv := server.SetupTestServerSimple(t)
 			conn := server.NewMockConn()
 
-			srv.HandleIdle(conn, "ERR", tc.state)
+			srv.HandleIdle(conn, "ERR", []string{"ERR", "IDLE"}, tc.state)
 
 			response := conn.GetWrittenData()
 
@@ -562,7 +606,7 @@ func TestIdleCommand_WithNewMessages(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "IDLE1", state)
+	srv.HandleIdle(conn, "IDLE1", []string{"IDLE1", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -652,7 +696,7 @@ func TestIdleCommand_MultipleStates(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "IDLE2", state)
+	srv.HandleIdle(conn, "IDLE2", []string{"IDLE2", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -676,7 +720,7 @@ func TestNamespaceCommand_Unauthenticated(t *testing.T) {
 		Authenticated: false,
 	}
 
-	srv.HandleNamespace(conn, "NS001", state)
+	srv.HandleNamespace(conn, "NS001", []string{"NS001", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -692,7 +736,7 @@ func TestNamespaceCommand_Authenticated(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNamespace(conn, "NS002", state)
+	srv.HandleNamespace(conn, "NS002", []string{"NS002", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 	lines := strings.Split(strings.TrimSpace(response), "\r\n")
@@ -721,7 +765,7 @@ func TestNamespaceCommand_ResponseFormat(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNamespace(conn, "NS003", state)
+	srv.HandleNamespace(conn, "NS003", []string{"NS003", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -747,7 +791,7 @@ func TestNamespaceCommand_RFC2342Compliance(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	srv.HandleNamespace(conn, "RFC", state)
+	srv.HandleNamespace(conn, "RFC", []string{"RFC", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -777,7 +821,7 @@ func TestNamespaceCommand_TagHandling(t *testing.T) {
 			conn := server.NewMockConn()
 			state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-			srv.HandleNamespace(conn, tc.tag, state)
+			srv.HandleNamespace(conn, tc.tag, []string{tc.tag, "NAMESPACE"}, state)
 
 			response := conn.GetWrittenData()
 			expectedOK := tc.expectedTag + " OK NAMESPACE completed"
@@ -796,9 +840,9 @@ func TestNamespaceCommand_MultipleInvocations(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
 	// Call NAMESPACE multiple times
-	srv.HandleNamespace(conn, "M001", state)
-	srv.HandleNamespace(conn, "M002", state)
-	srv.HandleNamespace(conn, "M003", state)
+	srv.HandleNamespace(conn, "M001", []string{"M001", "NAMESPACE"}, state)
+	srv.HandleNamespace(conn, "M002", []string{"M002", "NAMESPACE"}, state)
+	srv.HandleNamespace(conn, "M003", []string{"M003", "NAMESPACE"}, state)
 
 	response := conn.GetWrittenData()
 
@@ -827,11 +871,11 @@ func TestNamespaceCommand_ConsistentResponse(t *testing.T) {
 
 	// Call NAMESPACE twice and compare responses
 	conn1 := server.NewMockConn()
-	srv.HandleNamespace(conn1, "C001", state)
+	srv.HandleNamespace(conn1, "C001", []string{"C001", "NAMESPACE"}, state)
 	response1 := conn1.GetWrittenData()
 
 	conn2 := server.NewMockConn()
-	srv.HandleNamespace(conn2, "C001", state)
+	srv.HandleNamespace(conn2, "C001", []string{"C001", "NAMESPACE"}, state)
 	response2 := conn2.GetWrittenData()
 
 	if response1 != response2 {
@@ -850,7 +894,7 @@ func TestNamespaceCommand_DifferentUsers(t *testing.T) {
 			conn := server.NewMockConn()
 			state := server.SetupAuthenticatedState(t, srv, username)
 
-			srv.HandleNamespace(conn, "U001", state)
+			srv.HandleNamespace(conn, "U001", []string{"U001", "NAMESPACE"}, state)
 
 			response := conn.GetWrittenData()
 
@@ -863,5 +907,22 @@ func TestNamespaceCommand_DifferentUsers(t *testing.T) {
 				t.Errorf("User %s should get OK response: %s", username, response)
 			}
 		})
+	}
+}
+
+// TestNamespaceCommand_ExtraArguments tests that NAMESPACE rejects extra arguments with BAD
+func TestNamespaceCommand_ExtraArguments(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+	srv.HandleNamespace(conn, "A1", []string{"A1", "NAMESPACE", "extra"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "A1 BAD NAMESPACE takes no arguments") {
+		t.Errorf("Expected BAD response for extra arguments, got: %s", response)
+	}
+	if strings.Contains(response, "* NAMESPACE") {
+		t.Errorf("Expected no untagged * NAMESPACE response on BAD command, got: %s", response)
 	}
 }

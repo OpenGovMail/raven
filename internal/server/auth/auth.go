@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bufio"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -9,8 +10,8 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,7 +134,22 @@ func HandleLogin(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 
 // ===== AUTHENTICATE =====
 
-func HandleAuthenticate(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
+// readContinuation reads the client's reply to a "+ " challenge as one whole line from the
+// connection's buffered reader. A raw conn.Read could return part of it, or miss what the
+// reader had already buffered, and the rest would then be read and logged as a command.
+func readContinuation(reader *bufio.Reader, conn net.Conn) (string, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		// The rest of a half-sent reply would otherwise be read, and logged, as a command.
+		_ = conn.Close()
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+// #nosec G706 -- client values are logged with %q, which escapes CR and LF; the rest are lengths and counts
+func HandleAuthenticate(deps ServerDeps, reader *bufio.Reader, conn net.Conn, tag string, parts []string, state *models.ClientState) {
 	if len(parts) < 3 {
 		deps.SendResponse(conn, fmt.Sprintf("%s BAD AUTHENTICATE requires authentication mechanism", tag))
 		return
@@ -173,16 +189,12 @@ func HandleAuthenticate(deps ServerDeps, conn net.Conn, tag string, parts []stri
 			// Send continuation request
 			deps.SendResponse(conn, "+ ")
 
-			// Read the authentication data
-			buf := make([]byte, 8192)
-			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-			n, err := conn.Read(buf)
+			reply, err := readContinuation(reader, conn)
 			if err != nil {
 				deps.SendResponse(conn, fmt.Sprintf("%s NO Authentication failed", tag))
 				return
 			}
-
-			authData = strings.TrimSpace(string(buf[:n]))
+			authData = reply
 
 			// Client may cancel authentication with a single "*". This only applies to
 			// a reply to the "+ " challenge above -- an inline value has no challenge
@@ -213,12 +225,12 @@ func HandleAuthenticate(deps ServerDeps, conn net.Conn, tag string, parts []stri
 		if len(partsNull) >= 3 {
 			username = partsNull[1]
 			password = partsNull[2]
-			log.Printf("AUTHENTICATE PLAIN: extracted username=%s (password length=%d)", username, len(password))
+			log.Printf("AUTHENTICATE PLAIN: extracted username=%q (password length=%d)", username, len(password))
 		} else if len(partsNull) == 2 {
 			// fallback: username and password
 			username = partsNull[0]
 			password = partsNull[1]
-			log.Printf("AUTHENTICATE PLAIN: fallback extracted username=%s (password length=%d)", username, len(password))
+			log.Printf("AUTHENTICATE PLAIN: fallback extracted username=%q (password length=%d)", username, len(password))
 		} else {
 			log.Printf("AUTHENTICATE PLAIN: invalid format, expected 2-3 parts, got %d", len(partsNull))
 			deps.SendResponse(conn, fmt.Sprintf("%s NO [AUTHENTICATIONFAILED] Invalid credentials format", tag))
@@ -258,14 +270,12 @@ func HandleAuthenticate(deps ServerDeps, conn net.Conn, tag string, parts []stri
 		if authData == "" || authData == "=" {
 			deps.SendResponse(conn, "+ ")
 
-			buf := make([]byte, 8192)
-			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-			n, err := conn.Read(buf)
+			reply, err := readContinuation(reader, conn)
 			if err != nil {
 				deps.SendResponse(conn, fmt.Sprintf("%s NO Authentication failed", tag))
 				return
 			}
-			authData = strings.TrimSpace(string(buf[:n]))
+			authData = reply
 		}
 
 		if authData == "*" {
@@ -313,20 +323,15 @@ func HandleAuthenticate(deps ServerDeps, conn net.Conn, tag string, parts []stri
 		identity := claims.Identity()
 		email := normalizeEmail(identity)
 		if email == "" && tokenUsername != "" && claims.OrganizationUnitID != "" {
-			if cfg.AuthServerURL == "" {
-				log.Printf("OAUTHBEARER: cannot resolve OU domain without auth_server_url")
-				deps.SendResponse(conn, fmt.Sprintf("%s NO [SERVERBUG] Configuration error", tag))
-				return
-			}
-
-			derivedDomain := resolveDomainFromOrganizationUnit(cfg.AuthServerURL, claims.OrganizationUnitID)
-			if derivedDomain == "" {
-				log.Printf("OAUTHBEARER: failed to resolve domain from ouId=%q for username=%q", claims.OrganizationUnitID, tokenUsername)
+			// An OU with several domains is told which one by the SASL user's domain.
+			derivedDomain, err := cfg.MailDomains.DomainFor(claims.OrganizationUnitID, emailDomain(saslUserEmail))
+			if err != nil {
+				log.Printf("OAUTHBEARER: failed to resolve domain for username=%q: %v", tokenUsername, err)
 				deps.SendResponse(conn, fmt.Sprintf("%s NO [AUTHENTICATIONFAILED] Authentication failed", tag))
 				return
 			}
 
-			email = tokenUsername + "@" + strings.Trim(strings.TrimSpace(derivedDomain), ".")
+			email = tokenUsername + "@" + derivedDomain
 			log.Printf("OAUTHBEARER: resolved mailbox email from token username/ouId email=%q", email)
 		}
 		if email == "" && tokenUsername != "" && cfg.Domain != "" {
@@ -427,14 +432,22 @@ func HandleStartTLS(deps ServerDeps, clientHandler ClientHandler, conn net.Conn,
 
 // ===== LOGOUT =====
 
-func HandleLogout(deps ServerDeps, conn net.Conn, tag string) {
+func HandleLogout(deps ServerDeps, conn net.Conn, tag string, parts []string) bool {
+	// RFC 3501: LOGOUT takes no arguments.
+	if len(parts) > 2 {
+		deps.SendResponse(conn, fmt.Sprintf("%s BAD LOGOUT takes no arguments", tag))
+		return false
+	}
+
 	deps.SendResponse(conn, "* BYE IMAP4rev1 Server logging out")
 	deps.SendResponse(conn, fmt.Sprintf("%s OK LOGOUT completed", tag))
+	return true
 }
 
 // ===== AUTHENTICATE USER (Shared Auth Logic) =====
 
 // Extract common authentication logic
+// #nosec G706 -- client values are logged with %q, which escapes CR and LF
 func authenticateUser(deps ServerDeps, conn net.Conn, tag string, username string, password string, state *models.ClientState) {
 	loginEmail := normalizeEmail(username)
 	if loginEmail == "" {
@@ -518,37 +531,39 @@ func authenticateUser(deps ServerDeps, conn net.Conn, tag string, username strin
 			return
 		}
 		if authResp.ID == "" {
-			log.Printf("LOGIN: auth response missing id for user: %s", username)
+			log.Printf("LOGIN: auth response missing id for user: %q", username)
 			deps.SendResponse(conn, fmt.Sprintf("%s NO [AUTHENTICATIONFAILED] Authentication failed", tag))
 			return
 		}
 
-		log.Printf("Accepting login for user: %s (type=%s)", username, authResp.Type)
+		log.Printf("Accepting login for user: %q (type=%s)", username, authResp.Type)
 
-		parts := strings.SplitN(loginEmail, "@", 2)
-		loginDomain := strings.Trim(strings.TrimSpace(parts[1]), ".")
+		loginDomain := emailDomain(loginEmail)
 
-		expectedDomain := ""
+		// The login domain must be one the user's OU owns. A user whose OU owns no domain can
+		// still log in under the domain of an email-shaped IdP id.
+		var expectedDomains []string
 		if authResp.OrganizationUnit != "" {
-			derivedDomain := resolveDomainFromOrganizationUnit(cfg.AuthServerURL, authResp.OrganizationUnit)
-			expectedDomain = strings.Trim(strings.TrimSpace(derivedDomain), ".")
-		}
-
-		if expectedDomain == "" {
-			if idEmail := normalizeEmail(authResp.ID); idEmail != "" {
-				idParts := strings.SplitN(idEmail, "@", 2)
-				expectedDomain = strings.Trim(strings.TrimSpace(idParts[1]), ".")
+			expectedDomains = cfg.MailDomains.Domains(authResp.OrganizationUnit)
+			if len(expectedDomains) == 0 {
+				log.Printf("LOGIN: organization unit %q has no entry in organization_unit_domains", authResp.OrganizationUnit)
 			}
 		}
 
-		if expectedDomain == "" {
-			log.Printf("LOGIN: unable to resolve expected IdP domain for login '%s'", loginEmail)
+		if len(expectedDomains) == 0 {
+			if idDomain := emailDomain(normalizeEmail(authResp.ID)); idDomain != "" {
+				expectedDomains = []string{idDomain}
+			}
+		}
+
+		if len(expectedDomains) == 0 {
+			log.Printf("LOGIN: unable to resolve expected IdP domain for login %q", loginEmail)
 			deps.SendResponse(conn, fmt.Sprintf("%s NO [AUTHENTICATIONFAILED] Authentication failed", tag))
 			return
 		}
 
-		if !strings.EqualFold(loginDomain, expectedDomain) {
-			log.Printf("LOGIN: login domain '%s' does not match OU-derived domain '%s' for user '%s'", loginDomain, expectedDomain, loginEmail)
+		if !slices.Contains(expectedDomains, loginDomain) {
+			log.Printf("LOGIN: login domain %q is not one of the user's domains %v for user %q", loginDomain, expectedDomains, loginEmail)
 			deps.SendResponse(conn, fmt.Sprintf("%s NO [AUTHENTICATIONFAILED] Authentication failed", tag))
 			return
 		}
@@ -584,7 +599,7 @@ func authenticateUser(deps ServerDeps, conn net.Conn, tag string, username strin
 		deps.SendResponse(conn, fmt.Sprintf("%s OK [CAPABILITY %s] Authenticated", tag, capabilities))
 	} else {
 		body, _ := io.ReadAll(resp.Body)
-		log.Printf("LOGIN: auth server rejected login for %s (status=%d, body=%s)", username, resp.StatusCode, strings.TrimSpace(string(body)))
+		log.Printf("LOGIN: auth server rejected login for %q (status=%d, body=%q)", username, resp.StatusCode, strings.TrimSpace(string(body)))
 		deps.SendResponse(conn, fmt.Sprintf("%s NO [AUTHENTICATIONFAILED] Authentication failed", tag))
 	}
 }
@@ -620,7 +635,7 @@ func normalizeEmail(value string) string {
 	}
 
 	local := strings.TrimSpace(parts[0])
-	domain := strings.Trim(strings.TrimSpace(parts[1]), ".")
+	domain := strings.ToLower(strings.Trim(strings.TrimSpace(parts[1]), "."))
 	if local == "" || domain == "" {
 		return ""
 	}
@@ -628,100 +643,12 @@ func normalizeEmail(value string) string {
 	return local + "@" + domain
 }
 
-func resolveDomainFromOrganizationUnit(authServerURL, orgUnitID string) string {
-	baseURL, err := extractBaseURL(authServerURL)
-	if err != nil {
-		log.Printf("LOGIN: failed to parse auth server URL for OU domain resolution: %v", err)
-		return ""
+// emailDomain returns the domain of an address normalizeEmail produced, or "".
+func emailDomain(email string) string {
+	if _, domain, ok := strings.Cut(email, "@"); ok {
+		return domain
 	}
-
-	log.Printf("LOGIN: resolving OU domain for org unit %s using bearer assertion", orgUnitID)
-
-	// Only a system token can read organization units. There is no user-credentials fallback:
-	// a token obtained by authenticating an end user carries no permissions and Thunder answers
-	// 403 Forbidden on these endpoints.
-	assertion := fetchSystemAssertion(baseURL)
-	if assertion == "" {
-		log.Printf("LOGIN: failed to obtain system token for OU domain resolution")
-		return ""
-	}
-
-	domain, err := resolveOrganizationUnitDomain(baseURL, orgUnitID, assertion)
-	if err != nil {
-		log.Printf("LOGIN: failed to resolve OU domain for %s: %v", orgUnitID, err)
-		return ""
-	}
-
-	log.Printf("LOGIN: resolved OU domain for %s as %s", orgUnitID, domain)
-
-	return domain
-}
-
-func extractBaseURL(rawURL string) (string, error) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return "", err
-	}
-
-	if parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("invalid auth server URL: %s", rawURL)
-	}
-
-	return parsed.Scheme + "://" + parsed.Host, nil
-}
-
-// fetchSystemAssertion obtains a token that can read organization units, which raven needs to
-// map a mail domain onto its Thunder organization unit.
-func fetchSystemAssertion(baseURL string) string {
-	log.Printf("LOGIN: requesting system token for OU resolution using raven's service account")
-
-	token, _, err := idp.SystemToken(baseURL)
-	if err != nil {
-		log.Printf("LOGIN: failed to obtain system token: %v", err)
-		return ""
-	}
-
-	return token
-}
-
-func resolveOrganizationUnitDomain(baseURL, orgUnitID, assertion string) (string, error) {
-	type ouResponse struct {
-		ID     string  `json:"id"`
-		Handle string  `json:"handle"`
-		Parent *string `json:"parent"`
-	}
-
-	handles := make([]string, 0, 4)
-	current := strings.TrimSpace(orgUnitID)
-	visited := map[string]struct{}{}
-
-	for current != "" {
-		if _, seen := visited[current]; seen {
-			return "", fmt.Errorf("cycle detected in OU hierarchy")
-		}
-		visited[current] = struct{}{}
-
-		var ou ouResponse
-		if err := getJSON(baseURL+"/organization-units/"+current, assertion, &ou); err != nil {
-			return "", err
-		}
-
-		handle := strings.TrimSpace(ou.Handle)
-		if handle != "" {
-			handles = append(handles, handle)
-		}
-
-		if ou.Parent == nil {
-			break
-		}
-		current = strings.TrimSpace(*ou.Parent)
-	}
-
-	if len(handles) == 0 {
-		return "", fmt.Errorf("no OU handles found")
-	}
-
-	return strings.Join(handles, "."), nil
+	return ""
 }
 
 func postJSON(endpoint string, payload any, assertion string, out any) error {
@@ -752,29 +679,6 @@ func postJSON(endpoint string, payload any, assertion string, out any) error {
 
 	if out == nil {
 		return nil
-	}
-
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func getJSON(endpoint, assertion string, out any) error {
-	req, err := http.NewRequest("GET", endpoint, nil)
-	if err != nil {
-		return err
-	}
-	if assertion != "" {
-		req.Header.Set("Authorization", "Bearer "+assertion)
-	}
-
-	resp, err := buildAuthHTTPClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	return json.NewDecoder(resp.Body).Decode(out)

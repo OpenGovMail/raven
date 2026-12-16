@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"net"
 
 	"raven/internal/models"
@@ -60,43 +61,43 @@ func (t *TestInterface) HandleRename(conn net.Conn, tag string, parts []string, 
 }
 
 // HandleLogout exposes the logout handler for testing
-func (t *TestInterface) HandleLogout(conn net.Conn, tag string) {
-	auth.HandleLogout(t.server, conn, tag)
+func (t *TestInterface) HandleLogout(conn net.Conn, tag string, parts []string) bool {
+	return auth.HandleLogout(t.server, conn, tag, parts)
 }
 
 // HandleIdle exposes the idle handler for testing
-func (t *TestInterface) HandleIdle(conn net.Conn, tag string, state *models.ClientState) {
-	extension.HandleIdle(t.server, conn, tag, state)
+func (t *TestInterface) HandleIdle(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	extension.HandleIdle(t.server, conn, tag, parts, state)
 }
 
 // HandleNamespace exposes the namespace handler for testing
-func (t *TestInterface) HandleNamespace(conn net.Conn, tag string, state *models.ClientState) {
-	extension.HandleNamespace(t.server, conn, tag, state)
+func (t *TestInterface) HandleNamespace(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	extension.HandleNamespace(t.server, conn, tag, parts, state)
 }
 
 // HandleUnselect exposes the unselect handler for testing
-func (t *TestInterface) HandleUnselect(conn net.Conn, tag string, state *models.ClientState) {
-	selection.HandleUnselect(t.server, conn, tag, state)
+func (t *TestInterface) HandleUnselect(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	selection.HandleUnselect(t.server, conn, tag, parts, state)
 }
 
 // HandleNoop exposes the noop handler for testing
-func (t *TestInterface) HandleNoop(conn net.Conn, tag string, state *models.ClientState) {
-	extension.HandleNoop(t.server, conn, tag, state)
+func (t *TestInterface) HandleNoop(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	extension.HandleNoop(t.server, conn, tag, parts, state)
 }
 
 // HandleCheck exposes the check handler for testing
-func (t *TestInterface) HandleCheck(conn net.Conn, tag string, state *models.ClientState) {
-	message.HandleCheck(t.server, conn, tag, state)
+func (t *TestInterface) HandleCheck(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	message.HandleCheck(t.server, conn, tag, parts, state)
 }
 
 // HandleClose exposes the close handler for testing
-func (t *TestInterface) HandleClose(conn net.Conn, tag string, state *models.ClientState) {
-	selection.HandleClose(t.server, conn, tag, state)
+func (t *TestInterface) HandleClose(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	selection.HandleClose(t.server, conn, tag, parts, state)
 }
 
 // HandleExpunge exposes the expunge handler for testing
-func (t *TestInterface) HandleExpunge(conn net.Conn, tag string, state *models.ClientState) {
-	message.HandleExpunge(t.server, conn, tag, state)
+func (t *TestInterface) HandleExpunge(conn net.Conn, tag string, parts []string, state *models.ClientState) {
+	message.HandleExpunge(t.server, conn, tag, parts, state)
 }
 
 // HandleSelect exposes the select handler for testing
@@ -116,7 +117,7 @@ func (t *TestInterface) HandleAppend(conn net.Conn, tag string, parts []string, 
 
 // HandleAuthenticate exposes the authenticate handler for testing
 func (t *TestInterface) HandleAuthenticate(conn net.Conn, tag string, parts []string, state *models.ClientState) {
-	auth.HandleAuthenticate(t.server, conn, tag, parts, state)
+	auth.HandleAuthenticate(t.server, bufio.NewReader(conn), conn, tag, parts, state)
 }
 
 // HandleStartTLS exposes the STARTTLS handler for testing

@@ -11,15 +11,6 @@ type Auth struct {
 	LastRefresh time.Time
 }
 
-// OrgUnitResponse represents an organization unit from Thunder
-type OrgUnitResponse struct {
-	ID          string  `json:"id"`
-	Handle      string  `json:"handle"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Parent      *string `json:"parent"`
-}
-
 // UsersResponse represents the response from Thunder Users API
 type UsersResponse struct {
 	TotalResults int           `json:"totalResults"`
