@@ -2,6 +2,9 @@ package server
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/tls"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -244,5 +247,34 @@ func TestLogoutWithArgumentsDoesNotCloseConnection(t *testing.T) {
 	}
 	if !strings.Contains(response, "A2 OK LOGOUT completed\r\n") {
 		t.Fatalf("expected A2 OK response, got: %s", response)
+	}
+}
+
+func TestHandleSSLConnectionUsesConfiguredCertificate(t *testing.T) {
+	certPath, keyPath, _ := GenerateTestCertificates(t)
+	want, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbManager := CreateTestDB(t)
+	t.Cleanup(func() { _ = dbManager.Close() })
+	s := NewIMAPServer(dbManager)
+	s.SetTLSCertificates(certPath, keyPath)
+
+	serverConn, clientConn := net.Pipe()
+	defer func() { _ = clientConn.Close() }()
+	go s.HandleSSLConnection(serverConn)
+
+	client := tls.Client(clientConn, &tls.Config{InsecureSkipVerify: true}) // #nosec G402 -- the test checks the certificate itself below
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	greeting, err := bufio.NewReader(client).ReadString('\n')
+	if err != nil {
+		t.Fatalf("no greeting over TLS: %v", err)
+	}
+	if !strings.HasPrefix(greeting, "* OK") {
+		t.Fatalf("unexpected greeting: %q", greeting)
+	}
+	if got := client.ConnectionState().PeerCertificates[0].Raw; !bytes.Equal(got, want.Certificate[0]) {
+		t.Fatal("server did not send the configured certificate")
 	}
 }
