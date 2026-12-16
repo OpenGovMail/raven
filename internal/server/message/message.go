@@ -1070,13 +1070,8 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get the next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
+	// Take UIDs from uid_next, so UIDs in the destination keep increasing.
+	nextUID, err := db.ReserveUIDsPerUser(tx, destMailboxID, len(sequences))
 
 	if err != nil {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
@@ -1155,13 +1150,8 @@ func MoveMessageToMailbox(userDB *sql.DB, messageID int64, sourceMailboxID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get the next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
+	// Take the UID from uid_next, so UIDs in the destination keep increasing.
+	nextUID, err := db.ReserveUIDsPerUser(tx, destMailboxID, 1)
 
 	if err != nil {
 		return fmt.Errorf("failed to get next UID: %w", err)

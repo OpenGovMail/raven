@@ -803,3 +803,25 @@ func TestSpamRestoration_SetsRecentFlagInDestination(t *testing.T) {
 		t.Errorf("Expected * 1 RECENT after restore, got: %s", noopResp)
 	}
 }
+
+// A message moved to Spam takes its UID from uid_next, like any other new
+// message, so a UID is never handed out twice.
+func TestJunkMoveAdvancesUIDNext(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+	database := server.GetDatabaseFromServer(srv)
+	server.CreateMailbox(t, database, "testuser", "Spam")
+	server.InsertTestMail(t, database, "testuser", "m1", "a@example.com", "testuser@localhost", "INBOX")
+	srv.HandleSelect(server.NewMockConn(), "S", []string{"S", "SELECT", "INBOX"}, state)
+	srv.HandleStore(server.NewMockConn(), "T", []string{"T", "STORE", "1", "+FLAGS", "(Junk)"}, state)
+
+	userDB := server.GetUserDBByID(t, database, state.UserID)
+	var maxUID, uidNext int64
+	if err := userDB.QueryRow(`SELECT COALESCE(MAX(mm.uid), 0), m.uid_next FROM mailboxes m
+		LEFT JOIN message_mailbox mm ON mm.mailbox_id = m.id WHERE m.name = 'Spam'`).Scan(&maxUID, &uidNext); err != nil {
+		t.Fatal(err)
+	}
+	if maxUID == 0 || uidNext <= maxUID {
+		t.Fatalf("Spam has UID %d but uid_next %d", maxUID, uidNext)
+	}
+}
