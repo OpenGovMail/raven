@@ -651,7 +651,7 @@ func TestIdleCommand_ReportsStoredRecentCount(t *testing.T) {
 		conn.AddReadData("DONE\r\n")
 	}()
 
-	srv.HandleIdle(conn, "IDLE_RECENT", state)
+	srv.HandleIdle(conn, "IDLE_RECENT", []string{"IDLE_RECENT", "IDLE"}, state)
 
 	response := conn.GetWrittenData()
 

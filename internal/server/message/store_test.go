@@ -794,7 +794,7 @@ func TestSpamRestoration_SetsRecentFlagInDestination(t *testing.T) {
 
 	// Watching client polls INBOX with NOOP and should receive * 1 EXISTS and * 1 RECENT
 	noopConn := server.NewMockConn()
-	srv.HandleNoop(noopConn, "N100", inboxWatcher)
+	srv.HandleNoop(noopConn, "N100", []string{"N100", "NOOP"}, inboxWatcher)
 	noopResp := noopConn.GetWrittenData()
 	if !strings.Contains(noopResp, "* 1 EXISTS") {
 		t.Errorf("Expected * 1 EXISTS after restore, got: %s", noopResp)
