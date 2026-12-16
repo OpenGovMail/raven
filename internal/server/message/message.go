@@ -998,48 +998,7 @@ func flagSetToString(flagSet map[string]bool) string {
 
 // CalculateNewFlags determines the new flags based on the operation
 func CalculateNewFlags(currentFlags string, newFlags []string, operation string) string {
-	// Parse current flags into a map
-	flagMap := make(map[string]bool)
-	if currentFlags != "" {
-		for _, flag := range strings.Fields(currentFlags) {
-			flagMap[flag] = true
-		}
-	}
-
-	switch operation {
-	case "FLAGS":
-		// Replace all flags (except \Recent which server manages)
-		flagMap = make(map[string]bool)
-		for _, flag := range newFlags {
-			if flag != "\\Recent" {
-				flagMap[flag] = true
-			}
-		}
-
-	case "+FLAGS":
-		// Add flags
-		for _, flag := range newFlags {
-			if flag != "\\Recent" {
-				flagMap[flag] = true
-			}
-		}
-
-	case "-FLAGS":
-		// Remove flags
-		for _, flag := range newFlags {
-			if flag != "\\Recent" {
-				delete(flagMap, flag)
-			}
-		}
-	}
-
-	// Convert map back to string
-	var flags []string
-	for flag := range flagMap {
-		flags = append(flags, flag)
-	}
-
-	return strings.Join(flags, " ")
+	return utils.CalculateNewFlags(currentFlags, newFlags, operation)
 }
 
 // ===== COPY =====
@@ -1144,14 +1103,7 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		}
 
 		// Prepare flags for copy - preserve existing flags and add \Recent
-		copyFlags := flags
-		if !strings.Contains(copyFlags, `\Recent`) {
-			if copyFlags == "" {
-				copyFlags = `\Recent`
-			} else {
-				copyFlags = copyFlags + ` \Recent`
-			}
-		}
+		copyFlags := utils.WithRecentFlag(flags)
 
 		// Insert message into destination mailbox
 		_, err = tx.Exec(`
@@ -1215,11 +1167,12 @@ func MoveMessageToMailbox(userDB *sql.DB, messageID int64, sourceMailboxID int64
 		return fmt.Errorf("failed to get next UID: %w", err)
 	}
 
-	// Insert message into destination mailbox (preserve flags and internal date)
+	// Insert message into destination mailbox (preserve flags and internal date, marking arrival as \Recent)
+	destFlags := utils.WithRecentFlag(flags)
 	_, err = tx.Exec(`
 		INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date, previous_mailbox_id)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, messageID, destMailboxID, nextUID, flags, internalDate, previousMailboxID)
+	`, messageID, destMailboxID, nextUID, destFlags, internalDate, previousMailboxID)
 
 	if err != nil {
 		return fmt.Errorf("failed to insert into destination: %w", err)
@@ -1376,6 +1329,7 @@ func HandleAppendWithReader(deps ServerDeps, reader io.Reader, conn net.Conn, ta
 
 	// Add message to mailbox
 	internalDate := time.Now()
+	flags = utils.WithRecentFlag(flags)
 	err = db.AddMessageToMailboxPerUser(userDB, messageID, mailboxID, flags, internalDate)
 	if err != nil {
 		log.Printf("Failed to add message to mailbox: %v", err)
@@ -1534,6 +1488,7 @@ func HandleAppend(deps ServerDeps, conn net.Conn, tag string, parts []string, fu
 
 	// Add message to mailbox
 	internalDate := time.Now()
+	flags = utils.WithRecentFlag(flags)
 	err = db.AddMessageToMailboxPerUser(userDB, messageID, mailboxID, flags, internalDate)
 	if err != nil {
 		log.Printf("Failed to add message to mailbox: %v", err)

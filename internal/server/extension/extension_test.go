@@ -267,16 +267,19 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	// Insert test messages into INBOX
+	// Insert test messages into INBOX: 2 messages beyond LastMessageCount (EXISTS delta = 2),
+	// but only 1 message carries \Recent (stored recent count = 1).
 	dbMgr := srv.GetDBManager().(*db.DBManager)
 	server.InsertTestMail(t, dbMgr, "testuser", "Test 1", "sender@test.com", "testuser@localhost", "INBOX")
-	server.InsertTestMail(t, dbMgr, "testuser", "Test 2", "sender@test.com", "testuser@localhost", "INBOX")
+	newID1 := server.InsertTestMail(t, dbMgr, "testuser", "Test 2", "sender@test.com", "testuser@localhost", "INBOX")
 	server.InsertTestMail(t, dbMgr, "testuser", "Test 3", "sender@test.com", "testuser@localhost", "INBOX")
+
+	server.UpdateMessageFlags(t, dbMgr, "testuser", newID1, `\Recent`)
 
 	// Setup state with lower message count
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 1 // Simulate that client knows about 1 message
+	state.LastMessageCount = 1 // Simulate that client knows about 1 message (delta = 2)
 	state.LastRecentCount = 0
 
 	srv.HandleNoop(conn, "NEW", []string{"NEW", "NOOP"}, state)
@@ -288,9 +291,12 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 		t.Errorf("Expected EXISTS response for new messages, got: %s", response)
 	}
 
-	// Should report new RECENT messages
-	if !strings.Contains(response, "* 2 RECENT") {
-		t.Errorf("Expected RECENT response for new messages, got: %s", response)
+	// Should report the stored recent count (1), not the EXISTS delta (2)
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected * 1 RECENT response for stored recent count, got: %s", response)
+	}
+	if strings.Contains(response, "* 2 RECENT") {
+		t.Errorf("Should not report EXISTS delta as RECENT count, got: %s", response)
 	}
 
 	// Should complete OK
@@ -301,6 +307,9 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	// State should be updated
 	if state.LastMessageCount != 3 {
 		t.Errorf("Expected LastMessageCount=3, got %d", state.LastMessageCount)
+	}
+	if state.LastRecentCount != 1 {
+		t.Errorf("Expected LastRecentCount=1, got %d", state.LastRecentCount)
 	}
 }
 
@@ -613,6 +622,49 @@ func TestIdleCommand_WithNewMessages(t *testing.T) {
 
 	// Should terminate
 	if !strings.Contains(response, "IDLE1 OK IDLE terminated") {
+		t.Errorf("Expected termination, got: %s", response)
+	}
+}
+
+// TestIdleCommand_ReportsStoredRecentCount verifies IDLE reports the stored \Recent count rather than the EXISTS delta
+func TestIdleCommand_ReportsStoredRecentCount(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+	dbMgr := srv.GetDBManager().(*db.DBManager)
+
+	// Insert initial message (no \Recent)
+	server.InsertTestMail(t, dbMgr, "testuser", "Initial", "sender@test.com", "testuser@localhost", "INBOX")
+
+	state.SelectedMailboxID = 1
+	state.SelectedFolder = "INBOX"
+
+	// Insert 2 new messages while IDLE is active (EXISTS delta = 2),
+	// with only 1 carrying \Recent (stored recent count = 1).
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		newID1 := server.InsertTestMail(t, dbMgr, "testuser", "New 1", "sender@test.com", "testuser@localhost", "INBOX")
+		server.UpdateMessageFlags(t, dbMgr, "testuser", newID1, `\Recent`)
+		server.InsertTestMail(t, dbMgr, "testuser", "New 2", "sender@test.com", "testuser@localhost", "INBOX")
+		time.Sleep(700 * time.Millisecond)
+		conn.AddReadData("DONE\r\n")
+	}()
+
+	srv.HandleIdle(conn, "IDLE_RECENT", []string{"IDLE_RECENT", "IDLE"}, state)
+
+	response := conn.GetWrittenData()
+
+	if !strings.Contains(response, "* 3 EXISTS") {
+		t.Errorf("Expected * 3 EXISTS, got: %s", response)
+	}
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected * 1 RECENT for stored recent count, got: %s", response)
+	}
+	if strings.Contains(response, "* 2 RECENT") {
+		t.Errorf("Should not report EXISTS delta as RECENT count, got: %s", response)
+	}
+	if !strings.Contains(response, "IDLE_RECENT OK IDLE terminated") {
 		t.Errorf("Expected termination, got: %s", response)
 	}
 }

@@ -511,6 +511,40 @@ func TestStoreCommand_NoRecentFlag(t *testing.T) {
 	}
 }
 
+// TestStoreCommand_FlagsPreservesRecent tests that STORE FLAGS preserves server-managed \Recent
+func TestStoreCommand_FlagsPreservesRecent(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	msgID := server.InsertTestMail(t, database, "testuser", "Test", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", msgID, `\Recent`)
+
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+	}
+	userDB := server.GetUserDBByID(t, database, state.UserID)
+
+	srv.HandleStore(conn, "S012B", []string{"S012B", "STORE", "1", "FLAGS", "(\\Seen)"}, state)
+
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, mailboxID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to query flags: %v", err)
+	}
+	if !strings.Contains(flags, `\Recent`) {
+		t.Errorf("Expected \\Recent to be preserved by STORE FLAGS, got: %q", flags)
+	}
+	if !strings.Contains(flags, `\Seen`) {
+		t.Errorf("Expected \\Seen to be set by STORE FLAGS, got: %q", flags)
+	}
+}
+
 // TestStoreCommand_EmptyFlags tests STORE FLAGS with empty flag list
 func TestStoreCommand_EmptyFlags(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)
@@ -684,5 +718,88 @@ func TestSpamDefaultRestoreToInbox(t *testing.T) {
 
 	if currentMailboxID != inboxID {
 		t.Errorf("Expected message to move to INBOX (%d) by default, but it is in %d", inboxID, currentMailboxID)
+	}
+}
+
+// TestSpamRestoration_SetsRecentFlagInDestination verifies that moving mail to Spam and
+// restoring it from Spam marks the destination row with \Recent so NOOP reports it.
+func TestSpamRestoration_SetsRecentFlagInDestination(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	server.CreateMailbox(t, database, "testuser", "Spam")
+
+	inboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	spamMailboxID, _ := server.GetMailboxID(t, database, userID, "Spam")
+
+	// Deliver message into INBOX and clear \Recent so it starts non-recent
+	msgID := server.InsertTestMail(t, database, "testuser", "Restore Recent", "sender@test.com", "testuser@localhost", "INBOX")
+	userDB := server.GetUserDBByID(t, database, userID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Seen' WHERE message_id = ? AND mailbox_id = ?`, msgID, inboxID); err != nil {
+		t.Fatalf("Failed to set initial flags: %v", err)
+	}
+
+	// Move to Spam via STORE +FLAGS (Junk)
+	storeConn := server.NewMockConn()
+	storeState := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		Email:             "testuser@localhost",
+		SelectedMailboxID: inboxID,
+	}
+	srv.HandleStore(storeConn, "S100", []string{"S100", "STORE", "1", "+FLAGS", "(Junk)"}, storeState)
+
+	var spamFlags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, spamMailboxID).Scan(&spamFlags); err != nil {
+		t.Fatalf("Failed to query Spam flags: %v", err)
+	}
+	if !strings.Contains(spamFlags, `\Recent`) {
+		t.Errorf("Expected \\Recent flag in Spam after Junk move, got %q", spamFlags)
+	}
+
+	// Clear \Recent in Spam (as if Spam had been SELECTed) before restoring
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Seen Junk' WHERE message_id = ? AND mailbox_id = ?`, msgID, spamMailboxID); err != nil {
+		t.Fatalf("Failed to clear Spam \\Recent flag: %v", err)
+	}
+
+	// A second client watches INBOX (currently empty)
+	inboxWatcher := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		Email:             "testuser@localhost",
+		SelectedFolder:    "INBOX",
+		SelectedMailboxID: inboxID,
+		LastMessageCount:  0,
+		LastRecentCount:   0,
+	}
+
+	// Restore from Spam via STORE +FLAGS (NonJunk)
+	storeState.SelectedMailboxID = spamMailboxID
+	storeConn.Reset()
+	srv.HandleStore(storeConn, "S101", []string{"S101", "STORE", "1", "+FLAGS", "(NonJunk)"}, storeState)
+
+	var restoredFlags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, inboxID).Scan(&restoredFlags); err != nil {
+		t.Fatalf("Failed to query restored INBOX flags: %v", err)
+	}
+	if !strings.Contains(restoredFlags, `\Recent`) {
+		t.Errorf("Expected \\Recent flag in INBOX after NonJunk restore, got %q", restoredFlags)
+	}
+	if !strings.Contains(restoredFlags, `\Seen`) || !strings.Contains(restoredFlags, "NonJunk") {
+		t.Errorf("Expected existing flags preserved on restore, got %q", restoredFlags)
+	}
+
+	// Watching client polls INBOX with NOOP and should receive * 1 EXISTS and * 1 RECENT
+	noopConn := server.NewMockConn()
+	srv.HandleNoop(noopConn, "N100", []string{"N100", "NOOP"}, inboxWatcher)
+	noopResp := noopConn.GetWrittenData()
+	if !strings.Contains(noopResp, "* 1 EXISTS") {
+		t.Errorf("Expected * 1 EXISTS after restore, got: %s", noopResp)
+	}
+	if !strings.Contains(noopResp, "* 1 RECENT") {
+		t.Errorf("Expected * 1 RECENT after restore, got: %s", noopResp)
 	}
 }

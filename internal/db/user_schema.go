@@ -425,13 +425,131 @@ func GetUnseenCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
 	return count, err
 }
 
+func stripRecentFlag(flags string) (string, bool) {
+	fields := strings.Fields(flags)
+	kept := make([]string, 0, len(fields))
+	hadRecent := false
+	for _, flag := range fields {
+		if strings.EqualFold(flag, `\Recent`) {
+			hadRecent = true
+			continue
+		}
+		kept = append(kept, flag)
+	}
+	return strings.Join(kept, " "), hadRecent
+}
+
+func hasRecentFlag(flags string) bool {
+	for _, flag := range strings.Fields(flags) {
+		if strings.EqualFold(flag, `\Recent`) {
+			return true
+		}
+	}
+	return false
+}
+
+func consumeRecentInTx(tx *sql.Tx, mailboxID int64) (int, error) {
+	rows, err := tx.Query(`
+		SELECT id, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\recent%'
+	`, mailboxID)
+	if err != nil {
+		return 0, err
+	}
+
+	type flagUpdate struct {
+		id    int64
+		flags string
+	}
+	var updates []flagUpdate
+	for rows.Next() {
+		var id int64
+		var rawFlags sql.NullString
+		if err := rows.Scan(&id, &rawFlags); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if cleaned, hadRecent := stripRecentFlag(rawFlags.String); hadRecent {
+			updates = append(updates, flagUpdate{id: id, flags: cleaned})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE message_mailbox SET flags = ? WHERE id = ?`, u.flags, u.id); err != nil {
+			return 0, err
+		}
+	}
+
+	return len(updates), nil
+}
+
 func GetRecentCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
-	var count int
-	err := db.QueryRow(`
-		SELECT COUNT(*) FROM message_mailbox
-		WHERE mailbox_id = ? AND flags LIKE '%\Recent%'
-	`, mailboxID).Scan(&count)
-	return count, err
+	rows, err := db.Query(`
+		SELECT flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\recent%'
+	`, mailboxID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	count := 0
+	for rows.Next() {
+		var rawFlags sql.NullString
+		if err := rows.Scan(&rawFlags); err != nil {
+			return 0, err
+		}
+		if hasRecentFlag(rawFlags.String) {
+			count++
+		}
+	}
+	return count, rows.Err()
+}
+
+func ClearRecentFlagsPerUser(db *sql.DB, mailboxID int64) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := consumeRecentInTx(tx, mailboxID); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+// ConsumeMailboxSelectCountsPerUser atomically reads total and \Recent counts for a mailbox
+// and clears \Recent from only the exact messages counted, within a single transaction.
+func ConsumeMailboxSelectCountsPerUser(db *sql.DB, mailboxID int64) (messageCount int, recentCount int, err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := tx.QueryRow("SELECT COUNT(*) FROM message_mailbox WHERE mailbox_id = ?", mailboxID).Scan(&messageCount); err != nil {
+		return 0, 0, err
+	}
+
+	recentCount, err = consumeRecentInTx(tx, mailboxID)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+
+	return messageCount, recentCount, nil
 }
 
 func UpdateMessageFlagsPerUser(db *sql.DB, mailboxID, messageID int64, flags string) error {

@@ -808,3 +808,32 @@ func TestSpamFiltering_GreylistGoesToInbox(t *testing.T) {
 		t.Errorf("expected 0 messages in Spam folder for greylist, got %d", spamCount)
 	}
 }
+
+func TestDeliverMessage_SetsRecentFlag(t *testing.T) {
+	mgr := setupTestDBManager(t)
+	stor := NewStorage(mgr)
+
+	recipient := "recent@example.com"
+	msg := buildParserMessage("sender@example.com", []string{recipient}, "Recent Delivery", "Body")
+	if err := stor.DeliverMessage(recipient, msg, "INBOX"); err != nil {
+		t.Fatalf("DeliverMessage failed: %v", err)
+	}
+
+	userDB, err := mgr.GetUserDB(recipient)
+	if err != nil {
+		t.Fatalf("GetUserDB failed: %v", err)
+	}
+
+	mailboxID, err := db.GetMailboxByNamePerUser(userDB, "INBOX")
+	if err != nil {
+		t.Fatalf("GetMailboxByNamePerUser failed: %v", err)
+	}
+
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE mailbox_id = ?`, mailboxID).Scan(&flags); err != nil {
+		t.Fatalf("failed to query flags: %v", err)
+	}
+	if flags != `\Recent` {
+		t.Errorf("expected delivered message flags to be %q, got %q", `\Recent`, flags)
+	}
+}

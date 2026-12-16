@@ -417,14 +417,7 @@ func handleUIDCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 		}
 
 		// Prepare flags for copy - preserve existing flags and add \Recent
-		copyFlags := flags
-		if !strings.Contains(copyFlags, `\Recent`) {
-			if copyFlags == "" {
-				copyFlags = `\Recent`
-			} else {
-				copyFlags = copyFlags + ` \Recent`
-			}
-		}
+		copyFlags := utils.WithRecentFlag(flags)
 
 		// Insert message into destination mailbox
 		_, err = tx.Exec(`
