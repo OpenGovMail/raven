@@ -20,4 +20,6 @@ type ClientState struct {
 	UIDs          []int64
 	ViewFlags     map[int64]string // last flags the client was told, by UID
 	ViewMailboxID int64            // mailbox UIDs belongs to; 0 means not loaded
+	Recent        map[int64]bool   // UIDs that are \Recent in this session
+	ReadOnly      bool             // selected with EXAMINE
 }

@@ -3,7 +3,6 @@ package selection
 import (
 	"database/sql"
 	"fmt"
-	"log"
 	"net"
 	"strings"
 
@@ -94,32 +93,16 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	cmd := strings.ToUpper(parts[1])
 	isExamine := (cmd == "EXAMINE")
 
-	// Read-write SELECT clears \Recent in the same transaction that counts it, so
-	// a message delivered meanwhile keeps its flag.
-	var recent int
-	if !isExamine {
-		_, recent, err = db.ConsumeMailboxSelectCountsPerUser(targetDB, mailboxID)
-		if err != nil {
-			log.Printf("Failed to clear \\Recent flags for mailbox %d: %v", mailboxID, err)
-		}
-	}
-	if isExamine || err != nil {
-		recent, err = db.GetRecentCountPerUser(targetDB, mailboxID)
-		if err != nil {
-			recent = 0
-		}
-	}
-
-	// Load the view after \Recent is cleared, or the next NOOP reports that as a flag change.
 	utils.ResetView(state)
 	state.SelectedMailboxID = mailboxID
+	state.ReadOnly = isExamine
 	if err := utils.SyncView(targetDB, state, nil, false); err != nil {
 		state.SelectedMailboxID = 0
 		deps.SendResponse(conn, fmt.Sprintf("%s NO Server error: cannot read mailbox", tag))
 		return
 	}
 	count := len(state.UIDs)
-	recent = min(recent, count) // a message expunged between the two reads
+	recent := len(state.Recent)
 
 	// Get the first unseen message sequence number (RFC 3501 requirement)
 	var unseenSeqNum int

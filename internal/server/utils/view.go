@@ -3,11 +3,13 @@ package utils
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"raven/internal/db"
 	"raven/internal/models"
 )
 
@@ -23,7 +25,14 @@ func SyncView(userDB *sql.DB, state *models.ClientState, send func(string), repo
 	}
 	if state.ViewMailboxID != state.SelectedMailboxID || state.UIDs == nil {
 		state.UIDs, state.ViewFlags, state.ViewMailboxID = current, flags, state.SelectedMailboxID
+		state.Recent = map[int64]bool{}
+		if n := len(current); n > 0 {
+			claimRecent(userDB, state, 0, current[n-1])
+		}
 		return nil
+	}
+	if state.Recent == nil {
+		state.Recent = map[int64]bool{}
 	}
 
 	live := make(map[int64]bool, len(current))
@@ -39,6 +48,7 @@ func SyncView(userDB *sql.DB, state *models.ClientState, send func(string), repo
 			} else {
 				send(fmt.Sprintf("* %d EXPUNGE", len(kept)+1))
 				delete(state.ViewFlags, uid)
+				delete(state.Recent, uid)
 			}
 		}
 		state.UIDs = kept
@@ -56,14 +66,9 @@ func SyncView(userDB *sql.DB, state *models.ClientState, send func(string), repo
 		}
 	}
 	if added > 0 {
+		claimRecent(userDB, state, last, state.UIDs[len(state.UIDs)-1])
 		send(fmt.Sprintf("* %d EXISTS", len(state.UIDs)))
-		recent := 0
-		for _, f := range flags {
-			if strings.Contains(f, `\Recent`) {
-				recent++
-			}
-		}
-		send(fmt.Sprintf("* %d RECENT", recent))
+		send(fmt.Sprintf("* %d RECENT", len(state.Recent)))
 	}
 
 	// Flags changed by other sessions.
@@ -77,7 +82,7 @@ func SyncView(userDB *sql.DB, state *models.ClientState, send func(string), repo
 		}
 		if old, known := state.ViewFlags[uid]; known && old != f {
 			// With UID, so the reply is valid during UID commands too.
-			send(fmt.Sprintf("* %d FETCH (UID %d FLAGS (%s))", i+1, uid, f))
+			send(fmt.Sprintf("* %d FETCH (UID %d FLAGS (%s))", i+1, uid, SessionFlags(state, uid, f)))
 		}
 		state.ViewFlags[uid] = f
 	}
@@ -91,9 +96,39 @@ func NoteFlags(state *models.ClientState, uid int64, flags string) {
 	}
 }
 
-// canonicalFlags orders flags so the same set always compares equal.
+// SessionFlags is a message's stored flags as this session sees them: \Recent
+// belongs to the session that was first told about the message.
+func SessionFlags(state *models.ClientState, uid int64, flags string) string {
+	f := strings.Fields(canonicalFlags(flags))
+	if state.Recent[uid] {
+		f = append(f, `\Recent`)
+	}
+	return strings.Join(f, " ")
+}
+
+// claimRecent gives this session \Recent for the messages with after < uid <= upto.
+// A read-write session claims the flag, removing it from storage so no other
+// session gets it; a read-only one only looks.
+func claimRecent(userDB *sql.DB, state *models.ClientState, after, upto int64) {
+	uids, err := db.ClaimRecentPerUser(userDB, state.SelectedMailboxID, after, upto, !state.ReadOnly)
+	if err != nil {
+		// The flags stay stored, so the next session to select the mailbox gets them.
+		log.Printf("Failed to claim \\Recent in mailbox %d: %v", state.SelectedMailboxID, err)
+	}
+	for _, uid := range uids {
+		state.Recent[uid] = true
+	}
+}
+
+// canonicalFlags orders flags so the same set always compares equal. \Recent is
+// per session, so it is left out.
 func canonicalFlags(flags string) string {
-	f := strings.Fields(flags)
+	var f []string
+	for _, flag := range strings.Fields(flags) {
+		if !strings.EqualFold(flag, `\Recent`) {
+			f = append(f, flag)
+		}
+	}
 	sort.Strings(f)
 	return strings.Join(f, " ")
 }
@@ -109,7 +144,7 @@ func SeqOf(state *models.ClientState, uid int64) int {
 
 // ResetView forgets the view, for when the client leaves or re-selects a mailbox.
 func ResetView(state *models.ClientState) {
-	state.UIDs, state.ViewFlags, state.ViewMailboxID = nil, nil, 0
+	state.UIDs, state.ViewFlags, state.ViewMailboxID, state.Recent = nil, nil, 0, nil
 }
 
 func mailboxUIDs(userDB *sql.DB, mailboxID int64) ([]int64, map[int64]string, error) {

@@ -186,12 +186,15 @@ func processFetchForMessage(deps ServerDeps, conn net.Conn, messageID, uid int64
 
 	itemsUpper := strings.ToUpper(items)
 	responseParts := []string{}
+	if strings.Contains(itemsUpper, "FLAGS") {
+		utils.NoteFlags(state, uid, flags) // the stored flags, before \Recent is added
+	}
+	flags = utils.SessionFlags(state, uid, flags)
 
 	if strings.Contains(itemsUpper, "UID") {
 		responseParts = append(responseParts, fmt.Sprintf("UID %d", uid))
 	}
 	if strings.Contains(itemsUpper, "FLAGS") {
-		utils.NoteFlags(state, uid, flags)
 		if flags == "" {
 			flags = "()"
 		} else {
