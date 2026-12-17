@@ -3,6 +3,7 @@ package mailbox
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 
@@ -116,7 +117,7 @@ func HandleLsub(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 	// Get subscribed mailboxes from database
 	subscriptions, err := db.GetUserSubscriptionsPerUser(userDB)
 	if err != nil {
-		fmt.Printf("Failed to get subscriptions for user %s: %v\n", state.Username, err)
+		log.Printf("Failed to get subscriptions for user %s: %v", state.Username, err)
 		deps.SendResponse(conn, fmt.Sprintf("%s NO LSUB failure: can't list that reference or name", tag))
 		return
 	}
@@ -410,7 +411,7 @@ func HandleSubscribe(deps ServerDeps, conn net.Conn, tag string, parts []string,
 	// Subscribe to the mailbox
 	err = db.SubscribeToMailboxPerUser(userDB, mailboxName)
 	if err != nil {
-		fmt.Printf("Failed to subscribe to mailbox %s for user %s: %v\n", mailboxName, state.Username, err)
+		log.Printf("Failed to subscribe to mailbox %s for user %s: %v", mailboxName, state.Username, err)
 		deps.SendResponse(conn, fmt.Sprintf("%s NO SUBSCRIBE failure: server error", tag))
 		return
 	}
@@ -457,7 +458,7 @@ func HandleUnsubscribe(deps ServerDeps, conn net.Conn, tag string, parts []strin
 		if strings.Contains(err.Error(), "subscription does not exist") {
 			deps.SendResponse(conn, fmt.Sprintf("%s NO UNSUBSCRIBE failure: can't unsubscribe that name", tag))
 		} else {
-			fmt.Printf("Failed to unsubscribe from mailbox %s for user %s: %v\n", mailboxName, state.Username, err)
+			log.Printf("Failed to unsubscribe from mailbox %s for user %s: %v", mailboxName, state.Username, err)
 			deps.SendResponse(conn, fmt.Sprintf("%s NO UNSUBSCRIBE failure: server error", tag))
 		}
 		return
