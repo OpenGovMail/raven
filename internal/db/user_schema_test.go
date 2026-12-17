@@ -175,26 +175,26 @@ func TestGetMailboxInfoPerUser(t *testing.T) {
 	}
 }
 
-func TestIncrementUIDNextPerUser(t *testing.T) {
+func TestReserveUIDsPerUser(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()
 
 	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
 
-	uid1, err := IncrementUIDNextPerUser(db, mailboxID)
-	if err != nil {
-		t.Fatalf("First IncrementUIDNextPerUser failed: %v", err)
+	for _, tc := range []struct {
+		n         int
+		wantFirst int64
+	}{{1, 1}, {1, 2}, {3, 3}} {
+		first, err := ReserveUIDsPerUser(db, mailboxID, tc.n)
+		if err != nil {
+			t.Fatalf("ReserveUIDsPerUser(%d) failed: %v", tc.n, err)
+		}
+		if first != tc.wantFirst {
+			t.Errorf("ReserveUIDsPerUser(%d) = %d, want %d", tc.n, first, tc.wantFirst)
+		}
 	}
-	if uid1 != 1 {
-		t.Errorf("Expected UID 1, got %d", uid1)
-	}
-
-	uid2, err := IncrementUIDNextPerUser(db, mailboxID)
-	if err != nil {
-		t.Fatalf("Second IncrementUIDNextPerUser failed: %v", err)
-	}
-	if uid2 != 2 {
-		t.Errorf("Expected UID 2, got %d", uid2)
+	if _, uidNext, _ := GetMailboxInfoPerUser(db, mailboxID); uidNext != 6 {
+		t.Errorf("uid_next = %d after reserving 1, 1 and 3 UIDs, want 6", uidNext)
 	}
 }
 
