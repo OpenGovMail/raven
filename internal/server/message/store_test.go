@@ -772,8 +772,8 @@ func TestSpamRestoration_SetsRecentFlagInDestination(t *testing.T) {
 		Email:             "testuser@localhost",
 		SelectedFolder:    "INBOX",
 		SelectedMailboxID: inboxID,
-		LastMessageCount:  0,
-		LastRecentCount:   0,
+		ViewMailboxID:     inboxID,
+		UIDs:              []int64{},
 	}
 
 	// Restore from Spam via STORE +FLAGS (NonJunk)
