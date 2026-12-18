@@ -2,6 +2,7 @@ package storage
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,31 @@ func TestDeliverMessage_InvalidRecipient(t *testing.T) {
 	// Should fail because recipient lacks domain
 	if err := stor.DeliverMessage("bad", msg, "INBOX"); err == nil {
 		t.Errorf("expected error for invalid recipient")
+	}
+}
+
+func TestDeliverMessage_PermanentAndTemporaryErrors(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := db.NewDBManager(dir)
+	if err != nil {
+		t.Fatalf("failed to create db manager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	stor := NewStorage(mgr)
+
+	msg := buildParserMessage("sender@example.com", []string{"bad"}, "Bad", "Body")
+	if err := stor.DeliverMessage("bad", msg, "INBOX"); err == nil || !IsPermanent(err) {
+		t.Errorf("invalid recipient: got %v, want a permanent error", err)
+	}
+
+	// A user database that can't be opened stands in for a temporary storage
+	// failure, such as SQLite's "database is locked".
+	if err := os.Mkdir(filepath.Join(dir, "user_user@example.com.db"), 0o755); err != nil {
+		t.Fatalf("failed to block the user database: %v", err)
+	}
+	msg = buildParserMessage("sender@example.com", []string{"user@example.com"}, "Hi", "Body")
+	if err := stor.DeliverMessage("user@example.com", msg, "INBOX"); err == nil || IsPermanent(err) {
+		t.Errorf("storage failure: got %v, want a temporary error", err)
 	}
 }
 
