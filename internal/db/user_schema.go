@@ -130,6 +130,25 @@ func CreateMailboxPerUser(db *sql.DB, name string, specialUse string) (int64, er
 	return result.LastInsertId()
 }
 
+// GetOrCreateMailboxPerUser returns the mailbox's ID, creating the mailbox
+// if it doesn't exist. Concurrent deliveries to a new mailbox all get the
+// one mailbox, instead of all but the first failing to create it.
+func GetOrCreateMailboxPerUser(db *sql.DB, name string, specialUse string) (int64, error) {
+	name = normalizeMailboxName(name)
+	if name == "" {
+		return 0, fmt.Errorf("mailbox name cannot be empty")
+	}
+
+	var id int64
+	err := db.QueryRow(`
+		INSERT INTO mailboxes (name, uid_validity, uid_next, special_use)
+		VALUES (?, ?, 1, ?)
+		ON CONFLICT(name) DO UPDATE SET name = excluded.name
+		RETURNING id
+	`, name, time.Now().Unix(), specialUse).Scan(&id)
+	return id, err
+}
+
 func GetMailboxByNamePerUser(db *sql.DB, name string) (int64, error) {
 	name = normalizeMailboxName(name)
 
