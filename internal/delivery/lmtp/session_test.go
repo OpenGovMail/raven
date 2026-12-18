@@ -450,6 +450,68 @@ func TestSession_HandleDATA_DeliversToResolvedIdentity(t *testing.T) {
 	}
 }
 
+func deliverOneMessage(t *testing.T, session *Session, conn *mockConn, recipient string) string {
+	t.Helper()
+	conn.writeString("LHLO client.example.com\r\n")
+	conn.writeString("MAIL FROM:<sender@example.com>\r\n")
+	conn.writeString("RCPT TO:<" + recipient + ">\r\n")
+	conn.writeString("DATA\r\n")
+	conn.writeString("From: sender@example.com\r\n")
+	conn.writeString("To: " + recipient + "\r\n")
+	conn.writeString("Subject: Reply codes\r\n")
+	conn.writeString("\r\n")
+	conn.writeString("hello\r\n")
+	conn.writeString(".\r\n")
+	conn.writeString("QUIT\r\n")
+	_ = session.Handle()
+	return conn.getWritten()
+}
+
+// A delivery that may work on a later try is answered with 451, so Postfix
+// keeps the message instead of bouncing it (raven#357).
+func TestSession_HandleDATA_TemporaryFailureIs451(t *testing.T) {
+	dir := t.TempDir()
+	dbManager, err := db.NewDBManager(dir)
+	if err != nil {
+		t.Fatalf("Failed to create DB manager: %v", err)
+	}
+	t.Cleanup(func() { _ = dbManager.Close() })
+	cfg := config.DefaultConfig()
+	cfg.LMTP.Hostname = "test.example.com"
+	cfg.LMTP.MaxSize = 1024 * 1024
+	cfg.LMTP.Timeout = 5
+	cfg.Delivery.DefaultFolder = "INBOX"
+	// A user database that can't be opened stands in for a temporary storage
+	// failure, such as SQLite's "database is locked".
+	if err := os.Mkdir(filepath.Join(dir, "user_user@example.com.db"), 0o755); err != nil {
+		t.Fatalf("Failed to block the user database: %v", err)
+	}
+
+	conn := newMockConn()
+	session := NewSession(conn, storage.NewStorage(dbManager), cfg, nil)
+	written := deliverOneMessage(t, session, conn, "user@example.com")
+
+	if !strings.Contains(written, "451 4.3.0 Delivery failed temporarily for <user@example.com>") {
+		t.Fatalf("Expected a 451 reply, got: %s", written)
+	}
+	if strings.Contains(written, "550 5.3.0") {
+		t.Fatalf("Expected no permanent failure, got: %s", written)
+	}
+}
+
+// A delivery that would fail on every try is still answered with 550.
+func TestSession_HandleDATA_PermanentFailureIs550(t *testing.T) {
+	session, conn, _ := setupTestSession(t)
+	session.identityRes = identityResolverFunc(func(recipient string) (string, error) {
+		return "not-an-address", nil
+	})
+	written := deliverOneMessage(t, session, conn, "user@example.com")
+
+	if !strings.Contains(written, "550 5.3.0 Delivery failed for <user@example.com>") {
+		t.Fatalf("Expected a 550 reply, got: %s", written)
+	}
+}
+
 func TestSession_HandleDATA_DeduplicatesMappedRecipients(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "lmtp_dedup_identity_*")
 	if err != nil {

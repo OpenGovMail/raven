@@ -394,8 +394,15 @@ func (s *Session) handleDATA() error {
 	// Send per-recipient responses
 	for _, recipient := range s.recipients {
 		if err := results[recipient]; err != nil {
-			log.Printf("Delivery failed for %s: %v", recipient, err)
-			_ = s.sendResponse(550, "5.3.0 Delivery failed for <%s>: %v", recipient, err)
+			if storage.IsPermanent(err) {
+				log.Printf("Delivery failed for %s: %v", recipient, err)
+				_ = s.sendResponse(550, "5.3.0 Delivery failed for <%s>: %v", recipient, err)
+			} else {
+				// A temporary failure, such as a locked database: the MTA
+				// keeps the message and tries again instead of bouncing it.
+				log.Printf("Delivery deferred for %s: %v", recipient, err)
+				_ = s.sendResponse(451, "4.3.0 Delivery failed temporarily for <%s>: %v", recipient, err)
+			}
 		} else {
 			log.Printf("Message delivered successfully to %s", recipient)
 			_ = s.sendResponse(250, "2.0.0 Message accepted for delivery to <%s>", recipient)
