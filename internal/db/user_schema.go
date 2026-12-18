@@ -330,6 +330,10 @@ func RenameMailboxPerUser(db *sql.DB, oldName, newName string) error {
 		newChildName := newName + childName[len(oldName):]
 		updates = append(updates, mailboxUpdate{id: id, newName: newChildName})
 	}
+	// A read that fails partway ends the loop early: renaming only some children would split the hierarchy.
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	_ = rows.Close()
 
 	// Apply all updates

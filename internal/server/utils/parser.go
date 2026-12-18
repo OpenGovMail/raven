@@ -155,10 +155,15 @@ func ParseUIDSequenceSetWithDB(sequenceSet string, mailboxID int64, userDB *sql.
 				continue
 			}
 
+			rangeStart := len(uids)
 			for rows.Next() {
 				var uid int
 				_ = rows.Scan(&uid)
 				uids = append(uids, uid)
+			}
+			// A read that fails partway leaves the range incomplete: drop it, as a failed query does.
+			if rows.Err() != nil {
+				uids = uids[:rangeStart]
 			}
 			_ = rows.Close()
 		} else {

@@ -892,3 +892,52 @@ func TestCloseCommand_DatabaseError(t *testing.T) {
 		t.Error("SelectedMailboxID should be 0 after CLOSE")
 	}
 }
+
+// TestCloseCommand_ReadFailsPartway: when reading the \Deleted messages fails partway, CLOSE must
+// answer NO, remove nothing and keep the mailbox selected, not remove the messages read so far and
+// answer OK.
+func TestCloseCommand_ReadFailsPartway(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	server.InsertTestMail(t, database, "testuser", "Message 1", "sender@test.com", "testuser@localhost", "INBOX")
+	msg2ID := server.InsertTestMail(t, database, "testuser", "Message 2", "sender@test.com", "testuser@localhost", "INBOX")
+	server.InsertTestMail(t, database, "testuser", "Message 3", "sender@test.com", "testuser@localhost", "INBOX")
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+
+	userDB := server.GetUserDBByID(t, database, userID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\Deleted' WHERE mailbox_id = ?`, mailboxID); err != nil {
+		t.Fatalf("Failed to mark messages as deleted: %v", err)
+	}
+	var uid2 int64
+	if err := userDB.QueryRow(`SELECT uid FROM message_mailbox WHERE mailbox_id = ? AND message_id = ?`, mailboxID, msg2ID).Scan(&uid2); err != nil {
+		t.Fatalf("Failed to read the UID of message 2: %v", err)
+	}
+	server.BreakMessageMailboxRead(t, userDB, "flags", uid2)
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+		SelectedFolder:    "INBOX",
+	}
+	srv.HandleClose(conn, "C010", []string{"C010", "CLOSE"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "C010 NO CLOSE failed") {
+		t.Errorf("Expected NO when the read fails partway, got: %s", response)
+	}
+	if state.SelectedMailboxID != mailboxID || state.SelectedFolder != "INBOX" {
+		t.Error("The mailbox should stay selected when CLOSE fails")
+	}
+	var count int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox_data WHERE mailbox_id = ?`, mailboxID).Scan(&count); err != nil {
+		t.Fatalf("Failed to count messages: %v", err)
+	}
+	if count != 3 {
+		t.Errorf("Expected all 3 messages to stay, got %d", count)
+	}
+}
