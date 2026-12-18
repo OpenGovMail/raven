@@ -111,6 +111,39 @@ func TestCreateMailboxPerUser_Duplicate(t *testing.T) {
 	}
 }
 
+func TestGetOrCreateMailboxPerUser(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	createdID, err := GetOrCreateMailboxPerUser(db, "Spam", "\\Junk")
+	if err != nil {
+		t.Fatalf("GetOrCreateMailboxPerUser failed: %v", err)
+	}
+	if lookedUp, err := GetMailboxByNamePerUser(db, "Spam"); err != nil || lookedUp != createdID {
+		t.Fatalf("GetMailboxByNamePerUser = %d, %v; want %d", lookedUp, err, createdID)
+	}
+
+	// The second call returns the same mailbox and leaves it as it was.
+	againID, err := GetOrCreateMailboxPerUser(db, "Spam", "")
+	if err != nil {
+		t.Fatalf("second GetOrCreateMailboxPerUser failed: %v", err)
+	}
+	if againID != createdID {
+		t.Errorf("second call returned mailbox %d, want %d", againID, createdID)
+	}
+	var specialUse string
+	if err := db.QueryRow("SELECT special_use FROM mailboxes WHERE id = ?", createdID).Scan(&specialUse); err != nil {
+		t.Fatalf("reading special_use failed: %v", err)
+	}
+	if specialUse != "\\Junk" {
+		t.Errorf("special_use = %q, want \\Junk", specialUse)
+	}
+
+	if _, err := GetOrCreateMailboxPerUser(db, "", ""); err == nil {
+		t.Error("expected an error for an empty name")
+	}
+}
+
 func TestGetMailboxByNamePerUser(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()

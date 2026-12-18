@@ -105,18 +105,13 @@ func (s *Storage) DeliverMessage(recipient string, msg *parser.Message, folder s
 	}
 
 	// Get or create the target mailbox in the per-user database
-	mailboxID, err := db.GetMailboxByNamePerUser(targetDB, targetFolder)
+	specialUse := ""
+	if targetFolder == "Spam" {
+		specialUse = "\\Junk"
+	}
+	mailboxID, err := db.GetOrCreateMailboxPerUser(targetDB, targetFolder, specialUse)
 	if err != nil {
-		// Mailbox doesn't exist, create it
-		// Determine special use flag for the mailbox
-		specialUse := ""
-		if targetFolder == "Spam" {
-			specialUse = "\\Junk"
-		}
-		mailboxID, err = db.CreateMailboxPerUser(targetDB, targetFolder, specialUse)
-		if err != nil {
-			return fmt.Errorf("failed to create mailbox: %w", err)
-		}
+		return fmt.Errorf("failed to get or create mailbox: %w", err)
 	}
 
 	// Parse the message into MIME structure
