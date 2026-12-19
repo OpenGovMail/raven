@@ -4,8 +4,21 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
+
+var (
+	uidValidityMu   sync.Mutex
+	lastUIDValidity int64
+)
+
+func nextUIDValidity() int64 {
+	uidValidityMu.Lock()
+	defer uidValidityMu.Unlock()
+	lastUIDValidity = max(time.Now().Unix(), lastUIDValidity+1)
+	return lastUIDValidity
+}
 
 func normalizeMailboxName(name string) string {
 	if strings.EqualFold(name, "INBOX") {
@@ -111,8 +124,7 @@ func CreateMailboxPerUser(db *sql.DB, name string, specialUse string) (int64, er
 		return 0, fmt.Errorf("mailbox name cannot be empty")
 	}
 
-	// Generate UID validity (Unix timestamp)
-	uidValidity := time.Now().Unix()
+	uidValidity := nextUIDValidity()
 
 	// Insert mailbox record
 	result, err := db.Exec(`

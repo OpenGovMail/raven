@@ -254,7 +254,8 @@ func TestDeleteMailboxPerUser(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	_, _ = CreateMailboxPerUser(db, "INBOX", "\\Inbox")
-	_, _ = CreateMailboxPerUser(db, "TestFolder", "")
+	oldID, _ := CreateMailboxPerUser(db, "TestFolder", "")
+	oldUIDValidity, _, _ := GetMailboxInfoPerUser(db, oldID)
 
 	err := DeleteMailboxPerUser(db, "TestFolder")
 	if err != nil {
@@ -264,6 +265,15 @@ func TestDeleteMailboxPerUser(t *testing.T) {
 	exists, _ := MailboxExistsPerUser(db, "TestFolder")
 	if exists {
 		t.Error("Mailbox should not exist after deletion")
+	}
+
+	newID, err := CreateMailboxPerUser(db, "TestFolder", "")
+	if err != nil {
+		t.Fatalf("CreateMailboxPerUser after deletion failed: %v", err)
+	}
+	newUIDValidity, _, _ := GetMailboxInfoPerUser(db, newID)
+	if newUIDValidity <= oldUIDValidity {
+		t.Errorf("Expected recreated mailbox UIDVALIDITY above %d, got %d", oldUIDValidity, newUIDValidity)
 	}
 }
 
