@@ -478,6 +478,23 @@ func findTrailingCommentBounds(addr string) (int, int) {
 	return -1, -1
 }
 
+// indexUnprotected returns the byte index of the first delimiter
+// outside quoted strings, comments and domain literals.
+// It returns -1 if no unprotected delimiter is found.
+func indexUnprotected(value string, delimiter rune) int {
+	var state addressScanState
+
+	for i, ch := range value {
+		state.advance(ch)
+
+		if ch == delimiter && !state.isProtected() {
+			return i
+		}
+	}
+
+	return -1
+}
+
 // splitSourceRoute separates an optional source route from an email
 // address, ignoring colons inside quoted strings, comments and domain
 // literals. If no route separator is found, it returns an empty route
@@ -490,52 +507,32 @@ func splitSourceRoute(email string) (route, address string) {
 		return "", email
 	}
 
-	var state addressScanState
-
-	for i, ch := range email {
-		state.advance(ch)
-
-		// Colons inside IPv6 domain literals are part of the
-		// relay address and must not terminate the source route.
-		if state.isProtected() {
-			continue
-		}
-
-		if ch == ':' {
-			route = strings.TrimSpace(email[:i])
-			address = strings.TrimSpace(email[i+1:])
-
-			return route, address
-		}
+	if i := indexUnprotected(email, ':'); i >= 0 {
+		return strings.TrimSpace(email[:i]), strings.TrimSpace(email[i+1:])
 	}
 
-	// Preserve the address if no valid separator is found.
 	return "", email
 }
 
-// parseSingleAddress formats one mailbox as an IMAP address tuple
+// / parseSingleAddress formats one mailbox as an IMAP address tuple
 // in (name route mailbox host) order.
 func parseSingleAddress(addr string) string {
-	// Parse address formats:
-	// "Name <email@domain.com>" or just "email@domain.com"
 	name := ""
 	email := addr
 	route := ""
 
 	start, end := findAngledBounds(addr)
-
 	if start >= 0 && end > start {
-		name = strings.TrimSpace(addr[:start])
-		name = unquoteDisplayName(name)
+		// Remove comments outside quoted text before decoding the name.
+		name = unquoteDisplayName(stripComments(addr[:start]))
 
-		// Extract the optiona source route from the angle address.
+		// Extract the optional source route from the angle address.
 		route, email = splitSourceRoute(addr[start+1 : end])
 	} else {
 		// Some mailers use a trailing comment as the display name,
-		// e.g., "user@example.com (Display Name)"
+		// e.g., "user@example.com (Display Name)".
 		start, end := findTrailingCommentBounds(addr)
-
-		if start >= 0 && end > start && end == len(addr)-1 {
+		if start >= 0 && end > start {
 			email = strings.TrimSpace(addr[:start])
 
 			// Decode escaped characters in the comment before IMAP quoting.
@@ -544,7 +541,18 @@ func parseSingleAddress(addr string) string {
 		}
 	}
 
-	mailbox, host, _ := strings.Cut(email, "@")
+	// Once the display name is extracted, remaining comments belong
+	// to neither the mailbox nor the host.
+	if strings.Contains(email, "(") {
+		email = stripComments(email)
+	}
+
+	// An at-sign inside a quoted local part belongs to the mailbox.
+	mailbox, host := email, ""
+	if i := indexUnprotected(email, '@'); i >= 0 {
+		mailbox = strings.TrimSpace(email[:i])
+		host = strings.TrimSpace(email[i+1:])
+	}
 
 	return fmt.Sprintf("(%s %s %s %s)",
 		QuoteOrNIL(name),

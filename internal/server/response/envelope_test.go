@@ -741,6 +741,64 @@ func TestParseAddressList_GroupNameWithComment(t *testing.T) {
 	}
 }
 
+func TestParseAddressList_CombinedSyntax(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "at sign inside quoted local part",
+			input: "\"a@b\"@example.com",
+			want:  "((NIL NIL \"\\\"a@b\\\"\" \"example.com\"))",
+		},
+		{
+			name:  "comment after quoted display name",
+			input: "\"Doe, Jane\" (work) <jane@example.com>",
+			want:  "((\"Doe, Jane\" NIL \"jane\" \"example.com\"))",
+		},
+		{
+			name:  "comment before local part",
+			input: "(work) jane@example.com",
+			want:  "((NIL NIL \"jane\" \"example.com\"))",
+		},
+		{
+			name:  "comment inside quoted display name",
+			input: "\"Jane (work)\" <jane@example.com>",
+			want:  "((\"Jane (work)\" NIL \"jane\" \"example.com\"))",
+		},
+		{
+			name:  "group member with route and quoted mailbox",
+			input: "team: <@[IPv6:2001:db8::1]:\"a@b\"@example.com>;",
+			want: "((NIL NIL \"team\" NIL) " +
+				"(NIL \"@[IPv6:2001:db8::1]\" \"\\\"a@b\\\"\" \"example.com\") " +
+				"(NIL NIL NIL NIL))",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseAddressList(tt.input)
+
+			if got != tt.want {
+				t.Errorf("parseAddressList(%q) = %q, want %q",
+					tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseAddressList_MultipleTrailingComments(t *testing.T) {
+	input := "jane@example.com (work) (Jane)"
+	got := parseAddressList(input)
+
+	// Selecting a display name must preserve the mailbox and host.
+	if !strings.HasSuffix(got, " NIL \"jane\" \"example.com\"))") {
+		t.Errorf("parseAddressList(%q) = %q, want an unmodified mailbox and host",
+			input, got)
+	}
+}
+
 func TestParseAddressList_SourceRouteBoundaries(t *testing.T) {
 	tests := []struct {
 		name  string
