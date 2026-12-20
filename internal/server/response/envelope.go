@@ -3,6 +3,7 @@ package response
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // addressToken represents a mailbox or a named group.
@@ -205,6 +206,34 @@ func unquoteDisplayName(name string) string {
 	return builder.String()
 }
 
+// isCommentOnly reports whether an address contains only complete
+// comments and optional whitespace.
+func isCommentOnly(addr string) bool {
+	var state addressScanState
+	hasComment := false
+
+	for _, ch := range addr {
+		if state.commentDepth == 0 {
+			// Ignore whitespace between comments.
+			if unicode.IsSpace(ch) {
+				continue
+			}
+
+			// Any other character outside a comment indicates
+			// that the address contains additional content.
+			if ch != '(' {
+				return false
+			}
+
+			hasComment = true
+		}
+
+		state.advance(ch)
+	}
+
+	return hasComment && state.commentDepth == 0
+}
+
 // parseAddressList parses an address header into IMAP address list format
 // Address list format: ((name route mailbox host) (name route mailbox host) ...) or NIL
 // Per RFC 3501 Section 7.4.2
@@ -230,6 +259,10 @@ func parseAddressList(addresses string) string {
 			addrStructs = append(addrStructs, groupStart)
 
 			for _, member := range memberList {
+				// Comments alone do not represent a group member.
+				if isCommentOnly(member.value) {
+					continue
+				}
 				addrStructs = append(addrStructs, parseSingleAddress(member.value))
 			}
 

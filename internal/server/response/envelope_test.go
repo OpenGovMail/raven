@@ -630,3 +630,104 @@ func TestParseAddressList_ParenthesesInQuotedLocalPart(t *testing.T) {
 		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
 	}
 }
+
+func TestParseAddressList_CommentOnlyGroup(t *testing.T) {
+	input := "undisclosed-recipients: (hidden);"
+	want := "((NIL NIL \"undisclosed-recipients\" NIL) (NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestIsCommentOnly(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{
+			name:  "single comment",
+			input: "(hidden)",
+			want:  true,
+		},
+		{
+			name:  "nested comments",
+			input: "(hidden (internal))",
+			want:  true,
+		},
+		{
+			name:  "multiple comments",
+			input: "(hidden) (private)",
+			want:  true,
+		},
+		{
+			name:  "surrounding whitespace",
+			input: "  (hidden)  ",
+			want:  true,
+		},
+		{
+			name:  "escaped closing parenthesis",
+			input: "(Jane \\) Manager)",
+			want:  true,
+		},
+		{
+			name:  "email address inside comment",
+			input: "(contact jane@example.com)",
+			want:  true,
+		},
+		{
+			name:  "empty input",
+			input: "",
+			want:  false,
+		},
+		{
+			name:  "whitespace only",
+			input: "   ",
+			want:  false,
+		},
+		{
+			name:  "unterminated comment",
+			input: "(hidden",
+			want:  false,
+		},
+		{
+			name:  "unmatched closing parenthesis",
+			input: "(hidden))",
+			want:  false,
+		},
+		{
+			name:  "mailbox with trailing comment",
+			input: "user@example.com (Jane)",
+			want:  false,
+		},
+		{
+			name:  "mailbox with leading comment",
+			input: "(Jane) user@example.com",
+			want:  false,
+		},
+		{
+			name:  "quoted display name containing parentheses",
+			input: "\"(hidden)\" <user@example.com>",
+			want:  false,
+		},
+		{
+			name:  "local mailbox",
+			input: "localuser",
+			want:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isCommentOnly(tt.input)
+
+			if got != tt.want {
+				t.Errorf("isCommentOnly(%q) = %v, want %v",
+					tt.input, got, tt.want)
+			}
+		})
+	}
+}
