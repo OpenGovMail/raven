@@ -1,6 +1,7 @@
 package response
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -171,5 +172,361 @@ func TestQuoteOrNIL_Quotes(t *testing.T) {
 	got := QuoteOrNIL("Say \"Hello\"")
 	if !strings.Contains(got, "\\\"") {
 		t.Error("expected escaped quotes")
+	}
+}
+
+func TestUnquoteDisplayName(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "empty input",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "unquoted display name",
+			input: "Jane Smith",
+			want:  "Jane Smith",
+		},
+		{
+			name:  "quoted display name",
+			input: "\"Jane Smith\"",
+			want:  "Jane Smith",
+		},
+		{
+			name:  "quoted name containing comma",
+			input: "\"Doe, Jane\"",
+			want:  "Doe, Jane",
+		},
+		{
+			name:  "escaped quotation marks",
+			input: "\"Jane \\\"JJ\\\" Smith\"",
+			want:  "Jane \"JJ\" Smith",
+		},
+		{
+			name:  "escaped backslash",
+			input: "\"Jane \\\\ Smith\"",
+			want:  "Jane \\ Smith",
+		},
+		{
+			name:  "missing closing quote",
+			input: "\"Jane Smith",
+			want:  "\"Jane Smith",
+		},
+		// The backslash escapes the closing quote, leaving the name unterminated.
+		{
+			name:  "dangling escape",
+			input: "\"Jane\\\"",
+			want:  "\"Jane\\\"",
+		},
+		{
+			name:  "empty quoted name",
+			input: "\"\"",
+			want:  "",
+		},
+		{
+			name:  "lone double quote",
+			input: "\"",
+			want:  "\"",
+		},
+		{
+			name:  "Unicode display name",
+			input: "\"José García\"",
+			want:  "José García",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := unquoteDisplayName(tt.input)
+
+			if got != tt.want {
+				t.Errorf("unquoteDisplayName(%q) = %q, want %q",
+					tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplitAddressList(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []addressToken
+	}{
+		{
+			name:  "single address",
+			input: "alice@example.com",
+			want:  []addressToken{{value: "alice@example.com"}},
+		},
+		{
+			name:  "multiple addresses",
+			input: "alice@example.com, bob@example.com",
+			want:  []addressToken{{value: "alice@example.com"}, {value: "bob@example.com"}},
+		},
+		{
+			name:  "comma inside quoted name",
+			input: "\"Doe, Jane\" <jane@x.y>, Bob <bob@x.y>",
+			want:  []addressToken{{value: "\"Doe, Jane\" <jane@x.y>"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "empty input",
+			input: "",
+			want:  []addressToken{},
+		},
+		{
+			name:  "consecutive commas",
+			input: "alice@x.y,,bob@x.y",
+			want:  []addressToken{{value: "alice@x.y"}, {value: "bob@x.y"}},
+		},
+		{
+			name:  "trailing comma",
+			input: "alice@x.y,",
+			want:  []addressToken{{value: "alice@x.y"}},
+		},
+		{
+			name:  "whitespace-only input",
+			input: " ",
+			want:  []addressToken{},
+		},
+		{
+			name:  "leading comma",
+			input: ",alice@x.y",
+			want:  []addressToken{{value: "alice@x.y"}},
+		},
+		{
+			name:  "escaped quotes inside display name",
+			input: "\"Jane \\\"Doe, Jr.\\\" Smith\" <jane@x.y>, Bob <bob@x.y>",
+			want:  []addressToken{{value: "\"Jane \\\"Doe, Jr.\\\" Smith\" <jane@x.y>"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "escaped backslash inside quoted name",
+			input: "\"Jane \\\\\" <jane@x.y>, Bob <bob@x.y>",
+			want:  []addressToken{{value: "\"Jane \\\\\" <jane@x.y>"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "comma inside nested comment",
+			input: "user@x.y (Jane (Engineering), Manager), Bob <bob@x.y>",
+			want:  []addressToken{{value: "user@x.y (Jane (Engineering), Manager)"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "comma inside comment",
+			input: "user@x.y (Doe, Jane), Bob <bob@x.y>",
+			want:  []addressToken{{value: "user@x.y (Doe, Jane)"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "parenthesis inside quoted name",
+			input: "\"Jane (Smith\" <jane@x.y>, Bob <bob@x.y>",
+			want:  []addressToken{{value: "\"Jane (Smith\" <jane@x.y>"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "escaped closing parenthesis",
+			input: "user@x.y (Jane \\), Manager), Bob <bob@x.y>",
+			want:  []addressToken{{value: "user@x.y (Jane \\), Manager)"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "multiple relays in source route",
+			input: "<@relay1.x.y,@relay2.x.y:route@x.y>, Bob <bob@x.y>",
+			want:  []addressToken{{value: "<@relay1.x.y,@relay2.x.y:route@x.y>"}, {value: "Bob <bob@x.y>"}},
+		},
+		{
+			name:  "address group",
+			input: "team: a@x.y, b@x.y;",
+			want:  []addressToken{{groupName: "team", value: "a@x.y, b@x.y"}},
+		},
+		{
+			name:  "address group with individual recipient",
+			input: "team: a@x.y, b@x.y;, alice@example.com",
+			want:  []addressToken{{groupName: "team", value: "a@x.y, b@x.y"}, {value: "alice@example.com"}},
+		},
+		{
+			name:  "multiple address groups",
+			input: "team: a@x.y, b@x.y;, dev: c@x.y, d@x.y;",
+			want: []addressToken{
+				{groupName: "team", value: "a@x.y, b@x.y"},
+				{groupName: "dev", value: "c@x.y, d@x.y"},
+			},
+		},
+		{
+			name:  "empty address group",
+			input: "undisclosed-recipients:;",
+			want:  []addressToken{{groupName: "undisclosed-recipients"}},
+		},
+		{
+			name:  "IPv6 domain literal",
+			input: "alice@[IPv6:2001:db8::1], bob@example.com",
+			want:  []addressToken{{value: "alice@[IPv6:2001:db8::1]"}, {value: "bob@example.com"}},
+		},
+		// Only the colon outside the quoted name starts the group.
+		{
+			name:  "quoted group name containing colon",
+			input: "\"Dev: Ops\": alice@example.com;",
+			want:  []addressToken{{groupName: "\"Dev: Ops\"", value: "alice@example.com"}},
+		},
+		{
+			name:  "comment following address group",
+			input: "team: alice@example.com; (Engineering Team), bob@example.com",
+			want:  []addressToken{{groupName: "team", value: "alice@example.com"}, {value: "bob@example.com"}},
+		},
+		{
+			name:  "nested comment following address group",
+			input: "team: alice@example.com; (Engineering (Backend)), bob@example.com (Bob)",
+			want: []addressToken{
+				{groupName: "team", value: "alice@example.com"},
+				{value: "bob@example.com (Bob)"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := splitAddressList(tt.input)
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("splitAddressList(%q) = %#v, want %#v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseAddressList_QuotedComma(t *testing.T) {
+	input := `"Doe, Jane" <jane@x.y>`
+	want := `(("Doe, Jane" NIL "jane" "x.y"))`
+
+	result := parseAddressList(input)
+
+	if result != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, result, want)
+	}
+}
+
+func TestParseAddressList_CommentAsDisplayName(t *testing.T) {
+	input := "user@x.y (Real Name)"
+	want := "((\"Real Name\" NIL \"user\" \"x.y\"))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_SourceRoute(t *testing.T) {
+	input := "<@relay.x.y:route@x.y>"
+	want := "((NIL \"@relay.x.y\" \"route\" \"x.y\"))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_MultipleSourceRoutes(t *testing.T) {
+	input := "<@relay1.x.y,@relay2.x.y:route@x.y>"
+	want := "((NIL \"@relay1.x.y,@relay2.x.y\" \"route\" \"x.y\"))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_AddressGroup(t *testing.T) {
+	input := "team: a@x.y, b@x.y;"
+	want := "((NIL NIL \"team\" NIL) (NIL NIL \"a\" \"x.y\") (NIL NIL \"b\" \"x.y\") (NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_QuotedGroupName(t *testing.T) {
+	input := "\"Dev: Ops\": alice@example.com, bob@example.com;"
+	want := "((NIL NIL \"Dev: Ops\" NIL) " +
+		"(NIL NIL \"alice\" \"example.com\") " +
+		"(NIL NIL \"bob\" \"example.com\") " +
+		"(NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_EscapedDisplayName(t *testing.T) {
+	input := "\"Jane \\\"Doe, Jr.\\\" Smith\" <jane@x.y>"
+	want := "((\"Jane \\\"Doe, Jr.\\\" Smith\" NIL \"jane\" \"x.y\"))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q",
+			input, got, want)
+	}
+}
+
+// A nonempty header containing only separators must still return NIL.
+func TestParseAddressList_OnlySeparators(t *testing.T) {
+	input := "  , ,  "
+	want := "NIL"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q",
+			input, got, want)
+	}
+}
+
+func TestParseAddressList_EmptyGroup(t *testing.T) {
+	input := "undisclosed-recipients:;"
+	want := "((NIL NIL \"undisclosed-recipients\" NIL) (NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestBuildEnvelope_ComplexAddresses(t *testing.T) {
+	rawMsg := "From: \"Doe, Jane\" <jane@x.y>\r\n" +
+		"To: user@x.y (Real Name)\r\n" +
+		"Cc: <@relay.x.y:route@x.y>\r\n" +
+		"Bcc: team: a@x.y, b@x.y;\r\n" +
+		"\r\n"
+
+	from := "((\"Doe, Jane\" NIL \"jane\" \"x.y\"))"
+	to := "((\"Real Name\" NIL \"user\" \"x.y\"))"
+	cc := "((NIL \"@relay.x.y\" \"route\" \"x.y\"))"
+	bcc := "((NIL NIL \"team\" NIL) (NIL NIL \"a\" \"x.y\") " +
+		"(NIL NIL \"b\" \"x.y\") (NIL NIL NIL NIL))"
+
+	// From appears three times because the message omits Sender and Reply-To.
+	want := "ENVELOPE (" + strings.Join([]string{
+		"NIL",
+		"NIL",
+		from,
+		from,
+		from,
+		to,
+		cc,
+		bcc,
+		"NIL",
+		"NIL",
+	}, " ") + ")"
+
+	got := BuildEnvelope(rawMsg)
+
+	if got != want {
+		t.Errorf("BuildEnvelope() = %q, want %q", got, want)
 	}
 }

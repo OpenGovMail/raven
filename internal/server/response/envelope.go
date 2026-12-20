@@ -5,6 +5,14 @@ import (
 	"strings"
 )
 
+// addressToken represents a mailbox or a named group.
+// For a mailbox, groupName is empty and value holds the address.
+// For a group, value holds the member list, which may be empty.
+type addressToken struct {
+	groupName string
+	value     string
+}
+
 // BuildEnvelope builds an ENVELOPE structure from a raw message
 // ENVELOPE format: (date subject from sender reply-to to cc bcc in-reply-to message-id)
 // This follows RFC 3501 Section 7.4.2 ENVELOPE structure
@@ -101,6 +109,37 @@ func QuoteOrNIL(str string) string {
 	return fmt.Sprintf("\"%s\"", str)
 }
 
+// unquoteDisplayName removes surrounding quotes and decodes
+// blackslash escapes so that QuoteOrNIL escapes the name only once.
+// It leaves the unquoted names unchanged.
+func unquoteDisplayName(name string) string {
+	if len(name) < 2 || name[0] != '"' || name[len(name)-1] != '"' {
+		return name
+	}
+
+	var builder strings.Builder
+	escaped := false
+
+	for _, ch := range name[1 : len(name)-1] {
+		switch {
+		case escaped:
+			// Append the escaped character
+			builder.WriteRune(ch)
+			// Reset the escaped flag
+			escaped = false
+		case ch == '\\':
+			escaped = true
+		default:
+			builder.WriteRune(ch)
+		}
+	}
+	// The last quote is escaped, so preserve the unterminated name.
+	if escaped {
+		return name
+	}
+	return builder.String()
+}
+
 // parseAddressList parses an address header into IMAP address list format
 // Address list format: ((name route mailbox host) (name route mailbox host) ...) or NIL
 // Per RFC 3501 Section 7.4.2
@@ -109,48 +148,33 @@ func parseAddressList(addresses string) string {
 		return "NIL"
 	}
 
-	// Simple parser - split by comma for multiple addresses
-	addrs := strings.Split(addresses, ",")
+	// Split the address lists while preserving quoted names,
+	// comments, source routes and address groups.
+	addrs := splitAddressList(addresses)
 	var addrStructs []string
 
 	for _, addr := range addrs {
-		addr = strings.TrimSpace(addr)
-		if addr == "" {
+		if addr.groupName != "" {
+			groupName := unquoteDisplayName(addr.groupName)
+
+			memberList := splitAddressList(addr.value)
+
+			// IMAP uses the mailbox field for the group name and an all-NIL
+			// address to end the group. Even an empty group needs both markers.
+			groupStart := fmt.Sprintf("(NIL NIL %s NIL)", QuoteOrNIL(groupName))
+			addrStructs = append(addrStructs, groupStart)
+
+			for _, member := range memberList {
+				addrStructs = append(addrStructs, parseSingleAddress(member.value))
+			}
+
+			groupEnd := "(NIL NIL NIL NIL)"
+			addrStructs = append(addrStructs, groupEnd)
+
 			continue
 		}
 
-		// Parse address formats:
-		// "Name <email@domain.com>" or just "email@domain.com"
-		name := ""
-		email := addr
-
-		// Extract name part if present
-		if strings.Contains(addr, "<") && strings.Contains(addr, ">") {
-			start := strings.Index(addr, "<")
-			end := strings.Index(addr, ">")
-			name = strings.TrimSpace(addr[:start])
-			email = addr[start+1 : end]
-			// Remove quotes from name if present
-			name = strings.Trim(name, "\"")
-		}
-
-		// Parse email into mailbox@host
-		mailbox := email
-		host := ""
-		if strings.Contains(email, "@") {
-			parts := strings.SplitN(email, "@", 2)
-			mailbox = parts[0]
-			host = parts[1]
-		}
-
-		// Build address structure: (name route mailbox host)
-		// Note: route is always NIL in modern email (obsolete per RFC 2822)
-		addrStruct := fmt.Sprintf("(%s NIL %s %s)",
-			QuoteOrNIL(name),
-			QuoteOrNIL(mailbox),
-			QuoteOrNIL(host),
-		)
-		addrStructs = append(addrStructs, addrStruct)
+		addrStructs = append(addrStructs, parseSingleAddress(addr.value))
 	}
 
 	if len(addrStructs) == 0 {
@@ -158,4 +182,163 @@ func parseAddressList(addresses string) string {
 	}
 
 	return "(" + strings.Join(addrStructs, " ") + ")"
+}
+
+// splitAddressList splits a header at top-level commas, keeping each
+// group in a single token for parseAddressList to expand.
+// For example, "team: a@x.y, b@x.y;, c@x.y" yields a group and a mailbox.
+func splitAddressList(addresses string) []addressToken {
+	var result []addressToken
+	groupName := ""
+
+	inQuotes := false
+	escaped := false
+	inAngle := false
+	inGroup := false
+	inDomainLiteral := false
+	afterGroup := false
+	commentDepth := 0
+	start := 0
+
+	for i, ch := range addresses {
+		// An escaped delimiter is part of the text. Leave it in the token.
+		if escaped {
+			escaped = false
+			continue
+		}
+
+		if ch == '\\' && (inQuotes || commentDepth > 0 || inDomainLiteral) {
+			escaped = true
+			continue
+		}
+
+		// Colons in IPv6 domain literals must not start an address group.
+		if inDomainLiteral {
+			if ch == ']' {
+				inDomainLiteral = false
+			}
+			continue
+		}
+
+		if ch == '[' && !inQuotes && commentDepth == 0 {
+			inDomainLiteral = true
+			continue
+		}
+
+		if ch == '"' && commentDepth == 0 {
+			inQuotes = !inQuotes
+			continue
+		}
+
+		if ch == '(' && !inQuotes {
+			commentDepth++
+			continue
+		}
+
+		// Angle brackets can enclose a source route with its own commas and colon.
+		if ch == '<' && !inQuotes && commentDepth == 0 {
+			inAngle = true
+			continue
+		}
+
+		if ch == '>' && !inQuotes && commentDepth == 0 {
+			inAngle = false
+			continue
+		}
+
+		if ch == ')' && !inQuotes && commentDepth > 0 {
+			commentDepth--
+
+			// Skip a group's trailing comment only after its outermost
+			// parenthesis closes.
+			if afterGroup && commentDepth == 0 {
+				start = i + 1
+			}
+			continue
+		}
+
+		if inQuotes || commentDepth > 0 || inAngle {
+			continue
+		}
+
+		switch {
+		case ch == ':' && !inGroup:
+			inGroup = true
+			groupName = strings.TrimSpace(addresses[start:i])
+			start = i + 1
+
+		case ch == ';' && inGroup:
+			groupMembers := strings.TrimSpace(addresses[start:i])
+			result = append(result, addressToken{
+				groupName: groupName,
+				value:     groupMembers,
+			})
+			groupName = ""
+			inGroup = false
+			afterGroup = true
+			start = i + 1
+
+		case ch == ',' && !inGroup:
+			afterGroup = false
+			address := strings.TrimSpace(addresses[start:i])
+			if address != "" {
+				result = append(result, addressToken{value: address})
+			}
+			start = i + 1
+		}
+	}
+
+	// The last mailbox may have no trailing comma.
+	address := strings.TrimSpace(addresses[start:])
+	if address != "" {
+		result = append(result, addressToken{value: address})
+	}
+
+	return result
+}
+
+// parseSingleAddress formats one mailbox as an IMAP address tuple
+// in (name route mailbox host) order.
+func parseSingleAddress(addr string) string {
+	// Parse address formats:
+	// "Name <email@domain.com>" or just "email@domain.com"
+	name := ""
+	email := addr
+	route := ""
+
+	start := strings.Index(addr, "<")
+	end := strings.Index(addr, ">")
+
+	if start >= 0 && end > start {
+		name = strings.TrimSpace(addr[:start])
+		email = addr[start+1 : end]
+		name = unquoteDisplayName(name)
+
+		// In <@relay.x.y:user@x.y>, the first @ belogs to the route.
+		if strings.HasPrefix(email, "@") {
+			before, after, found := strings.Cut(email, ":")
+			if found {
+				route, email = before, after
+			}
+		}
+	} else {
+		// Some mailers use a trailing comment as the display name,
+		// e.g., "user@example.com (Display Name)"
+		start := strings.Index(addr, "(")
+		end := strings.LastIndex(addr, ")")
+
+		if start >= 0 && end > start && end == len(addr)-1 {
+			email = strings.TrimSpace(addr[:start])
+			name = strings.TrimSpace(addr[start+1 : end])
+		}
+	}
+
+	mailbox, host, _ := strings.Cut(email, "@")
+
+	return fmt.Sprintf("(%s %s %s %s)",
+		QuoteOrNIL(name),
+		QuoteOrNIL(route),
+		QuoteOrNIL(mailbox),
+		QuoteOrNIL(host),
+	)
 }
