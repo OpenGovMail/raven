@@ -642,6 +642,56 @@ func TestParseAddressList_CommentOnlyGroup(t *testing.T) {
 	}
 }
 
+func TestParseAddressList_SourceRouteBoundaries(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "IPv6 source route",
+			input: "<@[IPv6:2001:db8::1]:user@example.com>",
+			want:  "((NIL \"@[IPv6:2001:db8::1]\" \"user\" \"example.com\"))",
+		},
+		{
+			name:  "leading whitespace before source route",
+			input: "< @relay.example:user@example.com>",
+			want:  "((NIL \"@relay.example\" \"user\" \"example.com\"))",
+		},
+		{
+			name:  "whitespace after route separator",
+			input: "<@relay.example: user@example.com>",
+			want:  "((NIL \"@relay.example\" \"user\" \"example.com\"))",
+		},
+		{
+			name:  "surrounding whitespace and IPv6 source route",
+			input: "< @[IPv6:2001:db8::1]: user@example.com >",
+			want:  "((NIL \"@[IPv6:2001:db8::1]\" \"user\" \"example.com\"))",
+		},
+		{
+			name:  "multiple relays including IPv6",
+			input: "<@relay.example,@[IPv6:2001:db8::1]:user@example.com>",
+			want:  "((NIL \"@relay.example,@[IPv6:2001:db8::1]\" \"user\" \"example.com\"))",
+		},
+		{
+			name:  "IPv6 host without source route",
+			input: "<user@[IPv6:2001:db8::1]>",
+			want:  "((NIL NIL \"user\" \"[IPv6:2001:db8::1]\"))",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseAddressList(tt.input)
+
+			if got != tt.want {
+				t.Errorf("parseAddressList(%q) = %q, want %q",
+					tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsCommentOnly(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -727,6 +777,81 @@ func TestIsCommentOnly(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("isCommentOnly(%q) = %v, want %v",
 					tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplitSourceRoute(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		wantRoute   string
+		wantAddress string
+	}{
+		{
+			name:        "empty input",
+			input:       "",
+			wantRoute:   "",
+			wantAddress: "",
+		},
+		{
+			name:        "address without source route",
+			input:       "user@example.com",
+			wantRoute:   "",
+			wantAddress: "user@example.com",
+		},
+		{
+			name:        "single source route",
+			input:       "@relay.example:user@example.com",
+			wantRoute:   "@relay.example",
+			wantAddress: "user@example.com",
+		},
+		{
+			name:        "multiple source routes",
+			input:       "@relay1.example,@relay2.example:user@example.com",
+			wantRoute:   "@relay1.example,@relay2.example",
+			wantAddress: "user@example.com",
+		},
+		{
+			name:        "IPv6 source route",
+			input:       "@[IPv6:2001:db8::1]:user@example.com",
+			wantRoute:   "@[IPv6:2001:db8::1]",
+			wantAddress: "user@example.com",
+		},
+		{
+			name:        "surrounding whitespace",
+			input:       "  @relay.example : user@example.com  ",
+			wantRoute:   "@relay.example",
+			wantAddress: "user@example.com",
+		},
+		{
+			name:        "whitespace without source route",
+			input:       "  user@example.com  ",
+			wantRoute:   "",
+			wantAddress: "user@example.com",
+		},
+		{
+			name:        "missing route separator",
+			input:       "@relay.example",
+			wantRoute:   "",
+			wantAddress: "@relay.example",
+		},
+		{
+			name:        "IPv6 route without separator",
+			input:       "@[IPv6:2001:db8::1]",
+			wantRoute:   "",
+			wantAddress: "@[IPv6:2001:db8::1]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			route, address := splitSourceRoute(tt.input)
+
+			if route != tt.wantRoute || address != tt.wantAddress {
+				t.Errorf("splitSourceRoute(%q) = (%q, %q), want (%q, %q)",
+					tt.input, route, address, tt.wantRoute, tt.wantAddress)
 			}
 		})
 	}

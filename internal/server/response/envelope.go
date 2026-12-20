@@ -425,6 +425,41 @@ func findTrailingCommentBounds(addr string) (int, int) {
 	return -1, -1
 }
 
+// splitSourceRoute separates an optional source route from an email
+// address, ignoring colons inside quoted strings, comments and domain
+// literals. If no route separator is found, it returns an empty route
+// and the trimmed address.
+func splitSourceRoute(email string) (route, address string) {
+	email = strings.TrimSpace(email)
+
+	// A source route begins with an at-sign.
+	if !strings.HasPrefix(email, "@") {
+		return "", email
+	}
+
+	var state addressScanState
+
+	for i, ch := range email {
+		state.advance(ch)
+
+		// Colons inside IPv6 domain literals are part of the
+		// relay address and must not terminate the source route.
+		if state.isProtected() {
+			continue
+		}
+
+		if ch == ':' {
+			route = strings.TrimSpace(email[:i])
+			address = strings.TrimSpace(email[i+1:])
+
+			return route, address
+		}
+	}
+
+	// Preserve the address if no valid separator is found.
+	return "", email
+}
+
 // parseSingleAddress formats one mailbox as an IMAP address tuple
 // in (name route mailbox host) order.
 func parseSingleAddress(addr string) string {
@@ -438,16 +473,10 @@ func parseSingleAddress(addr string) string {
 
 	if start >= 0 && end > start {
 		name = strings.TrimSpace(addr[:start])
-		email = addr[start+1 : end]
 		name = unquoteDisplayName(name)
 
-		// In <@relay.x.y:user@x.y>, the first @ belogs to the route.
-		if strings.HasPrefix(email, "@") {
-			before, after, found := strings.Cut(email, ":")
-			if found {
-				route, email = before, after
-			}
-		}
+		// Extract the optiona source route from the angle address.
+		route, email = splitSourceRoute(addr[start+1 : end])
 	} else {
 		// Some mailers use a trailing comment as the display name,
 		// e.g., "user@example.com (Display Name)"
