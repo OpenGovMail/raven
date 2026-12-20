@@ -530,3 +530,81 @@ func TestBuildEnvelope_ComplexAddresses(t *testing.T) {
 		t.Errorf("BuildEnvelope() = %q, want %q", got, want)
 	}
 }
+
+func TestBuildEnvelope_ExplicitSenderAndReplyTo(t *testing.T) {
+	rawMsg := "Date: Mon, 7 Feb 1994 21:52:25 -0800\r\n" +
+		"From: Fred Foobar <foobar@example.com>\r\n" +
+		"Sender: sender@example.com\r\n" +
+		"Reply-To: reply@example.com\r\n" +
+		"To: mooch@example.com\r\n" +
+		"Cc: cc@example.com\r\n" +
+		"Bcc: bcc@example.com\r\n" +
+		"In-Reply-To: <previous@example.com>\r\n" +
+		"Message-ID: <B27397-0100000@example.com>\r\n" +
+		"Subject: Test message\r\n\r\nBody"
+
+	// Distinct addresses expose both incorrect defaults and swapped fields.
+	want := "ENVELOPE (" + strings.Join([]string{
+		"\"Mon, 7 Feb 1994 21:52:25 -0800\"",
+		"\"Test message\"",
+		"((\"Fred Foobar\" NIL \"foobar\" \"example.com\"))",
+		"((NIL NIL \"sender\" \"example.com\"))",
+		"((NIL NIL \"reply\" \"example.com\"))",
+		"((NIL NIL \"mooch\" \"example.com\"))",
+		"((NIL NIL \"cc\" \"example.com\"))",
+		"((NIL NIL \"bcc\" \"example.com\"))",
+		"\"<previous@example.com>\"",
+		"\"<B27397-0100000@example.com>\"",
+	}, " ") + ")"
+
+	if got := BuildEnvelope(rawMsg); got != want {
+		t.Errorf("BuildEnvelope() = %q, want %q", got, want)
+	}
+}
+
+func TestExtractHeader_MixedContinuations(t *testing.T) {
+	rawMsg := "subject: Line one\r\n continuation line\r\n\tanother continuation\r\n\r\nBody"
+	want := "Line one continuation line another continuation"
+
+	if got := extractHeader(rawMsg, "Subject"); got != want {
+		t.Errorf("extractHeader() = %q, want %q", got, want)
+	}
+}
+
+func TestExtractHeader_StopsAtBody(t *testing.T) {
+	rawMsg := "Subject: Real header\r\n\r\nSubject: Body text\r\nFrom: body@example.com"
+
+	if got := extractHeader(rawMsg, "Subject"); got != "Real header" {
+		t.Errorf("extractHeader(Subject) = %q, want %q", got, "Real header")
+	}
+
+	if got := extractHeader(rawMsg, "From"); got != "" {
+		t.Errorf("extractHeader(From) = %q, want an empty string", got)
+	}
+}
+
+func TestQuoteOrNIL_BackslashBeforeQuote(t *testing.T) {
+	input := "test\\\"string"
+	want := "\"test\\\\\\\"string\""
+
+	if got := QuoteOrNIL(input); got != want {
+		t.Errorf("QuoteOrNIL(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_MixedRecipientsWithEmptyEntries(t *testing.T) {
+	input := "user1@example.com, , User Two <user2@example.com>, "
+	want := "((NIL NIL \"user1\" \"example.com\") (\"User Two\" NIL \"user2\" \"example.com\"))"
+
+	if got := parseAddressList(input); got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_LocalMailbox(t *testing.T) {
+	got := parseAddressList("localuser")
+
+	if !strings.Contains(got, "\"localuser\"") {
+		t.Errorf("parseAddressList() = %q, want the local mailbox preserved", got)
+	}
+}
