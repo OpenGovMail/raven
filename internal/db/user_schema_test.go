@@ -249,15 +249,28 @@ func TestGetUserMailboxesPerUser(t *testing.T) {
 	}
 }
 
+func freezeUnixNow(t *testing.T) {
+	t.Helper()
+	frozen := time.Now().Unix()
+	original := unixNow
+	unixNow = func() int64 { return frozen }
+	t.Cleanup(func() { unixNow = original })
+}
+
 func TestDeleteMailboxPerUser(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()
 
+	freezeUnixNow(t)
+
 	_, _ = CreateMailboxPerUser(db, "INBOX", "\\Inbox")
 	oldID, _ := CreateMailboxPerUser(db, "TestFolder", "")
-	oldUIDValidity, _, _ := GetMailboxInfoPerUser(db, oldID)
+	oldUIDValidity, _, err := GetMailboxInfoPerUser(db, oldID)
+	if err != nil {
+		t.Fatalf("GetMailboxInfoPerUser failed: %v", err)
+	}
 
-	err := DeleteMailboxPerUser(db, "TestFolder")
+	err = DeleteMailboxPerUser(db, "TestFolder")
 	if err != nil {
 		t.Fatalf("DeleteMailboxPerUser failed: %v", err)
 	}
@@ -271,7 +284,10 @@ func TestDeleteMailboxPerUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateMailboxPerUser after deletion failed: %v", err)
 	}
-	newUIDValidity, _, _ := GetMailboxInfoPerUser(db, newID)
+	newUIDValidity, _, err := GetMailboxInfoPerUser(db, newID)
+	if err != nil {
+		t.Fatalf("GetMailboxInfoPerUser after recreation failed: %v", err)
+	}
 	if newUIDValidity <= oldUIDValidity {
 		t.Errorf("Expected recreated mailbox UIDVALIDITY above %d, got %d", oldUIDValidity, newUIDValidity)
 	}

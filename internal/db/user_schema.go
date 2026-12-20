@@ -11,12 +11,13 @@ import (
 var (
 	uidValidityMu   sync.Mutex
 	lastUIDValidity int64
+	unixNow         = func() int64 { return time.Now().Unix() }
 )
 
 func nextUIDValidity() int64 {
 	uidValidityMu.Lock()
 	defer uidValidityMu.Unlock()
-	lastUIDValidity = max(time.Now().Unix(), lastUIDValidity+1)
+	lastUIDValidity = max(unixNow(), lastUIDValidity+1)
 	return lastUIDValidity
 }
 
