@@ -220,6 +220,45 @@ func unquoteDisplayName(name string) string {
 	return decoded
 }
 
+// stripComments removes comments outside quoted strings and domain
+// literals. It collapses intervening whitespace and comments into a
+// single space while preserving whitespace inside quoted strings.
+func stripComments(value string) string {
+	var state addressScanState
+	var builder strings.Builder
+	pendingSpace := false
+
+	for _, ch := range value {
+		previousDepth := state.commentDepth
+		state.advance(ch)
+
+		// Skip comment content and its enclosing parentheses,
+		// including nested comments.
+		if previousDepth > 0 || state.commentDepth > 0 {
+			pendingSpace = true
+			continue
+		}
+
+		// Defer whitespace outside protected sections to avoid
+		// introducing duplicate spaces when removing comments.
+		if !state.isProtected() && unicode.IsSpace(ch) {
+			pendingSpace = true
+			continue
+		}
+
+		// Insert a separator only between existing and incoming
+		// content to avoid leading and trailing whitespace.
+		if pendingSpace && builder.Len() > 0 {
+			builder.WriteByte(' ')
+		}
+
+		pendingSpace = false
+		builder.WriteRune(ch)
+	}
+
+	return builder.String()
+}
+
 // isCommentOnly reports whether an address contains only complete
 // comments and optional whitespace.
 func isCommentOnly(addr string) bool {
@@ -263,7 +302,7 @@ func parseAddressList(addresses string) string {
 
 	for _, addr := range addrs {
 		if addr.groupName != "" {
-			groupName := unquoteDisplayName(addr.groupName)
+			groupName := unquoteDisplayName(stripComments(addr.groupName))
 
 			memberList := splitAddressList(addr.value)
 

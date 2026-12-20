@@ -728,6 +728,19 @@ func TestParseAddressList_EscapedCommentName(t *testing.T) {
 	}
 }
 
+func TestParseAddressList_GroupNameWithComment(t *testing.T) {
+	input := "\"Dev: Ops\" (note): alice@example.com;"
+	want := "((NIL NIL \"Dev: Ops\" NIL) " +
+		"(NIL NIL \"alice\" \"example.com\") " +
+		"(NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
 func TestParseAddressList_SourceRouteBoundaries(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -938,6 +951,101 @@ func TestSplitSourceRoute(t *testing.T) {
 			if route != tt.wantRoute || address != tt.wantAddress {
 				t.Errorf("splitSourceRoute(%q) = (%q, %q), want (%q, %q)",
 					tt.input, route, address, tt.wantRoute, tt.wantAddress)
+			}
+		})
+	}
+}
+
+func TestStripComments(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "empty input",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "plain text without comments",
+			input: "Dev Team",
+			want:  "Dev Team",
+		},
+		{
+			name:  "leading comment",
+			input: "(internal) Dev Team",
+			want:  "Dev Team",
+		},
+		{
+			name:  "trailing comment",
+			input: "Dev Team (internal)",
+			want:  "Dev Team",
+		},
+		{
+			name:  "comment between words",
+			input: "Dev (internal) Team",
+			want:  "Dev Team",
+		},
+		{
+			name:  "comment without surrounding whitespace",
+			input: "Dev(internal)Team",
+			want:  "Dev Team",
+		},
+		{
+			name:  "nested comments",
+			input: "Dev (internal (engineering)) Team",
+			want:  "Dev Team",
+		},
+		{
+			name:  "multiple consecutive comments",
+			input: "Dev (internal) (private) Team",
+			want:  "Dev Team",
+		},
+		{
+			name:  "comment only",
+			input: "(hidden)",
+			want:  "",
+		},
+		{
+			name:  "quoted group name with comment",
+			input: "\"Dev: Ops\" (note)",
+			want:  "\"Dev: Ops\"",
+		},
+		{
+			name:  "preserve parentheses inside quoted strings",
+			input: "\"Dev (Ops)\" (note)",
+			want:  "\"Dev (Ops)\"",
+		},
+		{
+			name:  "preserve whitespace inside quoted strings",
+			input: "\"Dev   Ops\" (note)",
+			want:  "\"Dev   Ops\"",
+		},
+		{
+			name:  "escaped closing parenthesis",
+			input: "Dev (internal \\) team) Ops",
+			want:  "Dev Ops",
+		},
+		{
+			name:  "surrounding whitespace",
+			input: "   Dev   Team   ",
+			want:  "Dev Team",
+		},
+		{
+			name:  "Unicode characters",
+			input: "Développement (internal) Team",
+			want:  "Développement Team",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := stripComments(tt.input)
+
+			if got != tt.want {
+				t.Errorf("stripComments(%q) = %q, want %q",
+					tt.input, got, tt.want)
 			}
 		})
 	}
