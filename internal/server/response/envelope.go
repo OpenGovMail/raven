@@ -175,6 +175,33 @@ func QuoteOrNIL(str string) string {
 	return fmt.Sprintf("\"%s\"", str)
 }
 
+// decodeQuotedPairs decodes backslash-escaped characters in quoted
+// strings and comments. It preserves the original value and returns
+// false if the input ends with a dangling escape.
+func decodeQuotedPairs(value string) (string, bool) {
+	var builder strings.Builder
+	escaped := false
+
+	for _, ch := range value {
+		switch {
+		case escaped:
+			builder.WriteRune(ch)
+			escaped = false
+		case ch == '\\':
+			escaped = true
+		default:
+			builder.WriteRune(ch)
+		}
+	}
+
+	// Preserve malformed input rather than returning a partial result.
+	if escaped {
+		return value, false
+	}
+
+	return builder.String(), true
+}
+
 // unquoteDisplayName removes surrounding quotes and decodes
 // blackslash escapes so that QuoteOrNIL escapes the name only once.
 // It leaves the unquoted names unchanged.
@@ -183,27 +210,14 @@ func unquoteDisplayName(name string) string {
 		return name
 	}
 
-	var builder strings.Builder
-	escaped := false
-
-	for _, ch := range name[1 : len(name)-1] {
-		switch {
-		case escaped:
-			// Append the escaped character
-			builder.WriteRune(ch)
-			// Reset the escaped flag
-			escaped = false
-		case ch == '\\':
-			escaped = true
-		default:
-			builder.WriteRune(ch)
-		}
-	}
-	// The last quote is escaped, so preserve the unterminated name.
-	if escaped {
+	// Decode escaped characters after removing the surrounding quotes.
+	decoded, ok := decodeQuotedPairs(name[1 : len(name)-1])
+	if !ok {
+		// Preserve the original name if the closing quote is escaped.
 		return name
 	}
-	return builder.String()
+
+	return decoded
 }
 
 // isCommentOnly reports whether an address contains only complete
@@ -484,7 +498,10 @@ func parseSingleAddress(addr string) string {
 
 		if start >= 0 && end > start && end == len(addr)-1 {
 			email = strings.TrimSpace(addr[:start])
-			name = strings.TrimSpace(addr[start+1 : end])
+
+			// Decode escaped characters in the comment before IMAP quoting.
+			comment := strings.TrimSpace(addr[start+1 : end])
+			name, _ = decodeQuotedPairs(comment)
 		}
 	}
 

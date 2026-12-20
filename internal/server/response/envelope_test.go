@@ -175,6 +175,81 @@ func TestQuoteOrNIL_Quotes(t *testing.T) {
 	}
 }
 
+func TestDecodeQuotedPairs(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "empty input",
+			input:  "",
+			want:   "",
+			wantOK: true,
+		},
+		{
+			name:   "unescaped text",
+			input:  "Jane Smith",
+			want:   "Jane Smith",
+			wantOK: true,
+		},
+		{
+			name:   "escaped parentheses",
+			input:  "Jane \\(Sales\\)",
+			want:   "Jane (Sales)",
+			wantOK: true,
+		},
+		{
+			name:   "escaped quotation marks",
+			input:  "Jane \\\"JJ\\\" Smith",
+			want:   "Jane \"JJ\" Smith",
+			wantOK: true,
+		},
+		{
+			name:   "escaped backslash",
+			input:  "Jane \\\\ Smith",
+			want:   "Jane \\ Smith",
+			wantOK: true,
+		},
+		{
+			name:   "escaped backslash at end",
+			input:  "Jane \\\\",
+			want:   "Jane \\",
+			wantOK: true,
+		},
+		{
+			name:   "dangling escape",
+			input:  "Jane \\",
+			want:   "Jane \\",
+			wantOK: false,
+		},
+		{
+			name:   "preserve malformed input after valid escapes",
+			input:  "Jane \\(Sales\\)\\",
+			want:   "Jane \\(Sales\\)\\",
+			wantOK: false,
+		},
+		{
+			name:   "Unicode characters",
+			input:  "José \\(Engineering\\)",
+			want:   "José (Engineering)",
+			wantOK: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := decodeQuotedPairs(tt.input)
+
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("decodeQuotedPairs(%q) = (%q, %v), want (%q, %v)",
+					tt.input, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
 func TestUnquoteDisplayName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -634,6 +709,17 @@ func TestParseAddressList_ParenthesesInQuotedLocalPart(t *testing.T) {
 func TestParseAddressList_CommentOnlyGroup(t *testing.T) {
 	input := "undisclosed-recipients: (hidden);"
 	want := "((NIL NIL \"undisclosed-recipients\" NIL) (NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_EscapedCommentName(t *testing.T) {
+	input := "user@example.com (Jane \\(Sales\\))"
+	want := "((\"Jane (Sales)\" NIL \"user\" \"example.com\"))"
 
 	got := parseAddressList(input)
 
