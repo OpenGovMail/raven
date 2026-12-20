@@ -13,6 +13,71 @@ type addressToken struct {
 	value     string
 }
 
+// addressScanState tracks quoted strings, escaped characters,
+// nested comments and domain literals while scanning an address.
+type addressScanState struct {
+	inQuotes        bool
+	escaped         bool
+	commentDepth    int
+	inDomainLiteral bool
+}
+
+// advance updates the scan state for a single character in an
+// address header. Delimiters inside quoted strings, comments and
+// domain literals are treated according to their surrounding context.
+func (s *addressScanState) advance(ch rune) {
+	// An escaped character has no structural meaning.
+	if s.escaped {
+		s.escaped = false
+		return
+	}
+
+	// A backslash escapes the next character inside quoted strings,
+	// comments and domain literals.
+	if ch == '\\' && (s.inQuotes || s.commentDepth > 0 || s.inDomainLiteral) {
+		s.escaped = true
+		return
+	}
+
+	// Ignore structural delimiters inside domain literals until
+	// an unescaped closing bracket is encountered.
+	if s.inDomainLiteral {
+		if ch == ']' {
+			s.inDomainLiteral = false
+		}
+		return
+	}
+
+	// A domain literal can begin outside quoted strings and comments.
+	if ch == '[' && !s.inQuotes && s.commentDepth == 0 {
+		s.inDomainLiteral = true
+		return
+	}
+
+	// Quotation marks inside comments are part of the comment text.
+	if ch == '"' && s.commentDepth == 0 {
+		s.inQuotes = !s.inQuotes
+		return
+	}
+
+	// Parentheses inside quoted strings are part of the quoted text.
+	if ch == '(' && !s.inQuotes {
+		s.commentDepth++
+		return
+	}
+
+	// Track nested comments and ignore unmatched closing parentheses.
+	if ch == ')' && !s.inQuotes && s.commentDepth > 0 {
+		s.commentDepth--
+	}
+}
+
+// isProtected reports whether the scanner is inside a quoted
+// string, comment or domain literal.
+func (s *addressScanState) isProtected() bool {
+	return s.inQuotes || s.commentDepth > 0 || s.inDomainLiteral
+}
+
 // BuildEnvelope builds an ENVELOPE structure from a raw message
 // ENVELOPE format: (date subject from sender reply-to to cc bcc in-reply-to message-id)
 // This follows RFC 3501 Section 7.4.2 ENVELOPE structure
@@ -189,75 +254,44 @@ func parseAddressList(addresses string) string {
 // For example, "team: a@x.y, b@x.y;, c@x.y" yields a group and a mailbox.
 func splitAddressList(addresses string) []addressToken {
 	var result []addressToken
-	groupName := ""
+	var state addressScanState
 
-	inQuotes := false
-	escaped := false
+	groupName := ""
 	inAngle := false
 	inGroup := false
-	inDomainLiteral := false
 	afterGroup := false
-	commentDepth := 0
 	start := 0
 
 	for i, ch := range addresses {
-		// An escaped delimiter is part of the text. Leave it in the token.
-		if escaped {
-			escaped = false
+		previousDepth := state.commentDepth
+		state.advance(ch)
+
+		// Skip trailing comments after an address group once
+		// the outermost comment has closed.
+		if afterGroup && previousDepth == 1 && state.commentDepth == 0 {
+			start = i + 1
 			continue
 		}
 
-		if ch == '\\' && (inQuotes || commentDepth > 0 || inDomainLiteral) {
-			escaped = true
+		// Ignore delimiters inside quoted strings, comments
+		// and domain literals.
+		if state.isProtected() {
 			continue
 		}
 
-		// Colons in IPv6 domain literals must not start an address group.
-		if inDomainLiteral {
-			if ch == ']' {
-				inDomainLiteral = false
-			}
-			continue
-		}
-
-		if ch == '[' && !inQuotes && commentDepth == 0 {
-			inDomainLiteral = true
-			continue
-		}
-
-		if ch == '"' && commentDepth == 0 {
-			inQuotes = !inQuotes
-			continue
-		}
-
-		if ch == '(' && !inQuotes {
-			commentDepth++
-			continue
-		}
-
-		// Angle brackets can enclose a source route with its own commas and colon.
-		if ch == '<' && !inQuotes && commentDepth == 0 {
+		// Angle brackets can enclose source routes containing
+		// commas and colons.
+		if ch == '<' {
 			inAngle = true
 			continue
 		}
 
-		if ch == '>' && !inQuotes && commentDepth == 0 {
+		if ch == '>' {
 			inAngle = false
 			continue
 		}
 
-		if ch == ')' && !inQuotes && commentDepth > 0 {
-			commentDepth--
-
-			// Skip a group's trailing comment only after its outermost
-			// parenthesis closes.
-			if afterGroup && commentDepth == 0 {
-				start = i + 1
-			}
-			continue
-		}
-
-		if inQuotes || commentDepth > 0 || inAngle {
+		if inAngle {
 			continue
 		}
 
@@ -273,6 +307,7 @@ func splitAddressList(addresses string) []addressToken {
 				groupName: groupName,
 				value:     groupMembers,
 			})
+
 			groupName = ""
 			inGroup = false
 			afterGroup = true
@@ -281,9 +316,13 @@ func splitAddressList(addresses string) []addressToken {
 		case ch == ',' && !inGroup:
 			afterGroup = false
 			address := strings.TrimSpace(addresses[start:i])
+
 			if address != "" {
-				result = append(result, addressToken{value: address})
+				result = append(result, addressToken{
+					value: address,
+				})
 			}
+
 			start = i + 1
 		}
 	}
@@ -291,10 +330,66 @@ func splitAddressList(addresses string) []addressToken {
 	// The last mailbox may have no trailing comma.
 	address := strings.TrimSpace(addresses[start:])
 	if address != "" {
-		result = append(result, addressToken{value: address})
+		result = append(result, addressToken{
+			value: address,
+		})
 	}
 
 	return result
+}
+
+// findAngledBounds returns the indices of the opening and closing
+// angle brackets outside quoted strings, comments and domain literals.
+// It returns -1, -1 if no complete pair is found.
+func findAngledBounds(addr string) (int, int) {
+	start := -1
+	var state addressScanState
+
+	for i, ch := range addr {
+		state.advance(ch)
+
+		// Ignore angle brackets inside protected sections.
+		if state.isProtected() {
+			continue
+		}
+
+		switch {
+		case ch == '<' && start == -1:
+			start = i
+		case ch == '>' && start != -1:
+			return start, i
+		}
+	}
+
+	return -1, -1
+}
+
+// findTrailingCommentBounds returns the indices of the opening and
+// closing parentheses of a trailing comment in a trimmed address.
+// It ignores parentheses inside quoted strings and domain literals.
+// It returns -1, -1 if no complete trailing comment is found.
+func findTrailingCommentBounds(addr string) (int, int) {
+	start := -1
+	var state addressScanState
+
+	for i, ch := range addr {
+		previousDepth := state.commentDepth
+		state.advance(ch)
+
+		// Record the beginning of the outermost comment.
+		// Nested comments must not overwrite the starting position.
+		if previousDepth == 0 && state.commentDepth == 1 {
+			start = i
+			continue
+		}
+
+		// A trailing comment must close at the end of the address.
+		if previousDepth == 1 && state.commentDepth == 0 && i == len(addr)-1 {
+			return start, i
+		}
+	}
+
+	return -1, -1
 }
 
 // parseSingleAddress formats one mailbox as an IMAP address tuple
@@ -306,8 +401,7 @@ func parseSingleAddress(addr string) string {
 	email := addr
 	route := ""
 
-	start := strings.Index(addr, "<")
-	end := strings.Index(addr, ">")
+	start, end := findAngledBounds(addr)
 
 	if start >= 0 && end > start {
 		name = strings.TrimSpace(addr[:start])
@@ -324,8 +418,7 @@ func parseSingleAddress(addr string) string {
 	} else {
 		// Some mailers use a trailing comment as the display name,
 		// e.g., "user@example.com (Display Name)"
-		start := strings.Index(addr, "(")
-		end := strings.LastIndex(addr, ")")
+		start, end := findTrailingCommentBounds(addr)
 
 		if start >= 0 && end > start && end == len(addr)-1 {
 			email = strings.TrimSpace(addr[:start])

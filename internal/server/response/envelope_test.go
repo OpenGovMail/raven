@@ -608,3 +608,25 @@ func TestParseAddressList_LocalMailbox(t *testing.T) {
 		t.Errorf("parseAddressList() = %q, want the local mailbox preserved", got)
 	}
 }
+
+func TestParseAddressList_AngleBracketsInsideQuotedName(t *testing.T) {
+	input := "\"Doe, <Jane>\" <jane@example.com>"
+	want := "((\"Doe, <Jane>\" NIL \"jane\" \"example.com\"))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseAddressList_ParenthesesInQuotedLocalPart(t *testing.T) {
+	input := "\"a(b)\"@example.com (Jane)"
+	want := "((\"Jane\" NIL \"\\\"a(b)\\\"\" \"example.com\"))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
