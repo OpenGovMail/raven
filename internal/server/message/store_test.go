@@ -511,7 +511,7 @@ func TestStoreCommand_NoRecentFlag(t *testing.T) {
 	}
 }
 
-// TestStoreCommand_FlagsPreservesRecent tests that STORE FLAGS preserves server-managed \Recent
+// TestStoreCommand_FlagsPreservesRecent tests that STORE FLAGS keeps the session's \Recent
 func TestStoreCommand_FlagsPreservesRecent(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)
 	conn := server.NewMockConn()
@@ -537,8 +537,9 @@ func TestStoreCommand_FlagsPreservesRecent(t *testing.T) {
 	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, mailboxID).Scan(&flags); err != nil {
 		t.Fatalf("Failed to query flags: %v", err)
 	}
-	if !strings.Contains(flags, `\Recent`) {
-		t.Errorf("Expected \\Recent to be preserved by STORE FLAGS, got: %q", flags)
+	// The session claimed \Recent when it loaded the mailbox, so it keeps it.
+	if resp := conn.GetWrittenData(); !strings.Contains(resp, `\Recent`) {
+		t.Errorf("Expected \\Recent to be preserved by STORE FLAGS, got: %q", resp)
 	}
 	if !strings.Contains(flags, `\Seen`) {
 		t.Errorf("Expected \\Seen to be set by STORE FLAGS, got: %q", flags)

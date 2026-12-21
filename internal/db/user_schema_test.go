@@ -531,7 +531,7 @@ func TestGetRecentCountPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
 	}
 }
 
-func TestClearRecentFlagsPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
+func TestClaimRecentPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()
 
@@ -561,8 +561,15 @@ func TestClearRecentFlagsPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
 		cases[i].id = msgID
 	}
 
-	if err := ClearRecentFlagsPerUser(db, mailboxID); err != nil {
-		t.Fatalf("ClearRecentFlagsPerUser failed: %v", err)
+	claimed, err := ClaimRecentPerUser(db, mailboxID, 0, 100, true)
+	if err != nil {
+		t.Fatalf("ClaimRecentPerUser failed: %v", err)
+	}
+	if len(claimed) != 3 {
+		t.Errorf("Expected 3 claimed messages, got %v", claimed)
+	}
+	if again, _ := ClaimRecentPerUser(db, mailboxID, 0, 100, true); len(again) != 0 {
+		t.Errorf("A second claim should get nothing, got %v", again)
 	}
 
 	for _, tc := range cases {
@@ -581,50 +588,6 @@ func TestClearRecentFlagsPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
 	}
 	if remaining != 0 {
 		t.Errorf("Expected 0 remaining recent messages, got %d", remaining)
-	}
-}
-
-func TestConsumeMailboxSelectCountsPerUser(t *testing.T) {
-	db := setupTestDBPerUser(t)
-	defer func() { _ = db.Close() }()
-
-	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
-
-	msg1, _ := CreateMessage(db, "One", "", "", time.Now(), 100)
-	_ = AddMessageToMailboxPerUser(db, msg1, mailboxID, `\Seen \recent`, time.Now())
-	msg2, _ := CreateMessage(db, "Two", "", "", time.Now(), 100)
-	_ = AddMessageToMailboxPerUser(db, msg2, mailboxID, `\RECENT \RecentCustom`, time.Now())
-	msg3, _ := CreateMessage(db, "Three", "", "", time.Now(), 100)
-	_ = AddMessageToMailboxPerUser(db, msg3, mailboxID, `\Seen \RecentCustom`, time.Now())
-
-	total, recent, err := ConsumeMailboxSelectCountsPerUser(db, mailboxID)
-	if err != nil {
-		t.Fatalf("ConsumeMailboxSelectCountsPerUser failed: %v", err)
-	}
-	if total != 3 {
-		t.Errorf("Expected total count 3, got %d", total)
-	}
-	if recent != 2 {
-		t.Errorf("Expected recent count 2, got %d", recent)
-	}
-
-	if flags, _ := GetMessageFlagsPerUser(db, mailboxID, msg1); flags != `\Seen` {
-		t.Errorf("msg1 flags = %q, want %q", flags, `\Seen`)
-	}
-	if flags, _ := GetMessageFlagsPerUser(db, mailboxID, msg2); flags != `\RecentCustom` {
-		t.Errorf("msg2 flags = %q, want %q", flags, `\RecentCustom`)
-	}
-	if flags, _ := GetMessageFlagsPerUser(db, mailboxID, msg3); flags != `\Seen \RecentCustom` {
-		t.Errorf("msg3 flags = %q, want %q", flags, `\Seen \RecentCustom`)
-	}
-
-	// Second consume sees 0 recent.
-	total2, recent2, err := ConsumeMailboxSelectCountsPerUser(db, mailboxID)
-	if err != nil {
-		t.Fatalf("Second ConsumeMailboxSelectCountsPerUser failed: %v", err)
-	}
-	if total2 != 3 || recent2 != 0 {
-		t.Errorf("Second consume = (%d, %d), want (3, 0)", total2, recent2)
 	}
 }
 

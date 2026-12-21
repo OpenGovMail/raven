@@ -170,3 +170,52 @@ func TestFailedSelectDeselects(t *testing.T) {
 		t.Fatalf("after a failed SELECT: selected=%d view=%v, reply %q", state.SelectedMailboxID, state.UIDs, conn.GetWrittenData())
 	}
 }
+
+// \Recent goes to the first read-write session that sees a message; EXAMINE
+// only looks, and STATUS counts what no session has claimed.
+func TestRecentBelongsToOneSession(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	reader := server.SetupAuthenticatedState(t, srv, "testuser")
+	database := server.GetDatabaseFromServer(srv)
+	id := server.InsertTestMail(t, database, "testuser", "Message 1", "a@example.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", id, `\Recent`)
+	writer := *reader
+	run := func(f func(*server.MockConn)) string {
+		conn := server.NewMockConn()
+		f(conn)
+		return conn.GetWrittenData()
+	}
+
+	if got := run(func(c *server.MockConn) { srv.HandleExamine(c, "E", []string{"E", "EXAMINE", "INBOX"}, reader) }); !strings.Contains(got, "* 1 RECENT") {
+		t.Fatalf("EXAMINE should see the recent message, got %q", got)
+	}
+	if got := run(func(c *server.MockConn) { srv.HandleSelect(c, "S", []string{"S", "SELECT", "INBOX"}, &writer) }); !strings.Contains(got, "* 1 RECENT") {
+		t.Fatalf("SELECT should claim the recent message, got %q", got)
+	}
+	if got := run(func(c *server.MockConn) { srv.HandleFetch(c, "F", []string{"F", "FETCH", "1", "(FLAGS)"}, &writer) }); !strings.Contains(got, `FLAGS (\Recent)`) {
+		t.Fatalf("the claiming session should see \\Recent, got %q", got)
+	}
+	other := *reader
+	other.ReadOnly = false
+	if got := run(func(c *server.MockConn) { srv.HandleSelect(c, "S2", []string{"S2", "SELECT", "INBOX"}, &other) }); !strings.Contains(got, "* 0 RECENT") {
+		t.Fatalf("a second SELECT must not get \\Recent again, got %q", got)
+	}
+	if got := run(func(c *server.MockConn) {
+		srv.HandleStatus(c, "T", []string{"T", "STATUS", "INBOX", "(RECENT)"}, &other)
+	}); !strings.Contains(got, "RECENT 0") {
+		t.Fatalf("STATUS should count no claimed messages, got %q", got)
+	}
+
+	// Mail arriving while both are selected is \Recent to the first to see it only.
+	id = server.InsertTestMail(t, database, "testuser", "Message 2", "a@example.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", id, `\Recent`)
+	if got := run(func(c *server.MockConn) { srv.HandleNoop(c, "N", []string{"N", "NOOP"}, &writer) }); !strings.Contains(got, "* 2 EXISTS") || !strings.Contains(got, "* 2 RECENT") {
+		t.Fatalf("the first session to see new mail should get \\Recent for it, got %q", got)
+	}
+	if got := run(func(c *server.MockConn) { srv.HandleNoop(c, "N2", []string{"N2", "NOOP"}, &other) }); !strings.Contains(got, "* 2 EXISTS") || !strings.Contains(got, "* 0 RECENT") {
+		t.Fatalf("a later session must not get \\Recent for the same mail, got %q", got)
+	}
+	if got := run(func(c *server.MockConn) { srv.HandleFetch(c, "F2", []string{"F2", "FETCH", "2", "(FLAGS)"}, &other) }); strings.Contains(got, `\Recent`) {
+		t.Fatalf("the later session should not see \\Recent, got %q", got)
+	}
+}

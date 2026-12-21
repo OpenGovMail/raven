@@ -436,18 +436,14 @@ func GetUnseenCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
 	return count, err
 }
 
-func stripRecentFlag(flags string) (string, bool) {
-	fields := strings.Fields(flags)
-	kept := make([]string, 0, len(fields))
-	hadRecent := false
-	for _, flag := range fields {
-		if strings.EqualFold(flag, `\Recent`) {
-			hadRecent = true
-			continue
+func stripRecentFlag(flags string) string {
+	var kept []string
+	for _, flag := range strings.Fields(flags) {
+		if !strings.EqualFold(flag, `\Recent`) {
+			kept = append(kept, flag)
 		}
-		kept = append(kept, flag)
 	}
-	return strings.Join(kept, " "), hadRecent
+	return strings.Join(kept, " ")
 }
 
 func hasRecentFlag(flags string) bool {
@@ -459,46 +455,69 @@ func hasRecentFlag(flags string) bool {
 	return false
 }
 
-func consumeRecentInTx(tx *sql.Tx, mailboxID int64) (int, error) {
-	rows, err := tx.Query(`
-		SELECT id, flags FROM message_mailbox
-		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\recent%'
-	`, mailboxID)
+// ClaimRecentPerUser returns the messages with after < uid <= upto that carry
+// \Recent. With claim it also removes the flag, and returns only the messages
+// whose flag it removed, so two sessions never both get one.
+func ClaimRecentPerUser(db *sql.DB, mailboxID, after, upto int64, claim bool) ([]int64, error) {
+	rows, err := db.Query(`
+		SELECT id, uid, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND uid > ? AND uid <= ? AND LOWER(flags) LIKE '%\recent%'
+	`, mailboxID, after, upto)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-
-	type flagUpdate struct {
-		id    int64
-		flags string
+	type row struct {
+		id, uid int64
+		flags   string
 	}
-	var updates []flagUpdate
+	var found []row
 	for rows.Next() {
-		var id int64
-		var rawFlags sql.NullString
-		if err := rows.Scan(&id, &rawFlags); err != nil {
+		var r row
+		if err := rows.Scan(&r.id, &r.uid, &r.flags); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return nil, err
 		}
-		if cleaned, hadRecent := stripRecentFlag(rawFlags.String); hadRecent {
-			updates = append(updates, flagUpdate{id: id, flags: cleaned})
+		if hasRecentFlag(r.flags) {
+			found = append(found, r)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return 0, err
 	}
 	if err := rows.Close(); err != nil {
-		return 0, err
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
-	for _, u := range updates {
-		if _, err := tx.Exec(`UPDATE message_mailbox SET flags = ? WHERE id = ?`, u.flags, u.id); err != nil {
-			return 0, err
+	var uids []int64
+	if !claim {
+		for _, r := range found {
+			uids = append(uids, r.uid)
 		}
+		return uids, nil
 	}
 
-	return len(updates), nil
+	// One commit for the whole batch; on error nothing is claimed.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, r := range found {
+		// mailbox and UID too: a row ID can be reused after an expunge, a UID can't.
+		res, err := tx.Exec(`UPDATE message_mailbox SET flags = ? WHERE id = ? AND mailbox_id = ? AND uid = ? AND flags = ?`,
+			stripRecentFlag(r.flags), r.id, mailboxID, r.uid, r.flags)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue // another session claimed it first
+		}
+		uids = append(uids, r.uid)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return uids, nil
 }
 
 func GetRecentCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
@@ -522,45 +541,6 @@ func GetRecentCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
 		}
 	}
 	return count, rows.Err()
-}
-
-func ClearRecentFlagsPerUser(db *sql.DB, mailboxID int64) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := consumeRecentInTx(tx, mailboxID); err != nil {
-		return err
-	}
-
-	return tx.Commit()
-}
-
-// ConsumeMailboxSelectCountsPerUser atomically reads total and \Recent counts for a mailbox
-// and clears \Recent from only the exact messages counted, within a single transaction.
-func ConsumeMailboxSelectCountsPerUser(db *sql.DB, mailboxID int64) (messageCount int, recentCount int, err error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return 0, 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := tx.QueryRow("SELECT COUNT(*) FROM message_mailbox WHERE mailbox_id = ?", mailboxID).Scan(&messageCount); err != nil {
-		return 0, 0, err
-	}
-
-	recentCount, err = consumeRecentInTx(tx, mailboxID)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, 0, err
-	}
-
-	return messageCount, recentCount, nil
 }
 
 func UpdateMessageFlagsPerUser(db *sql.DB, mailboxID, messageID int64, flags string) error {

@@ -153,9 +153,7 @@ func SearchMailboxMatchesTokens(targetDB *sql.DB, state *models.ClientState, tok
 		if msg.seqNum = utils.SeqOf(state, msg.uid); msg.seqNum == 0 {
 			continue
 		}
-		if flagsStr.Valid {
-			msg.flags = flagsStr.String
-		}
+		msg.flags = utils.SessionFlags(state, msg.uid, flagsStr.String)
 		if internalDate.Valid {
 			msg.internalDate = internalDate.Time
 		}
@@ -913,10 +911,7 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 			utils.NoteFlags(state, uid, updatedFlags)
 		}
 		if !silent {
-			flagsFormatted := "()"
-			if updatedFlags != "" {
-				flagsFormatted = fmt.Sprintf("(%s)", updatedFlags)
-			}
+			flagsFormatted := fmt.Sprintf("(%s)", utils.SessionFlags(state, uid, updatedFlags))
 			deps.SendResponse(conn, fmt.Sprintf("* %d FETCH (FLAGS %s)", seqNum, flagsFormatted))
 		}
 	}

@@ -326,10 +326,7 @@ func handleUIDStore(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 			utils.NoteFlags(state, int64(uid), updatedFlags)
 		}
 		if !silent {
-			flagsResponse := "()"
-			if updatedFlags != "" {
-				flagsResponse = fmt.Sprintf("(%s)", updatedFlags)
-			}
+			flagsResponse := fmt.Sprintf("(%s)", utils.SessionFlags(state, int64(uid), updatedFlags))
 			deps.SendResponse(conn, fmt.Sprintf("* %d FETCH (FLAGS %s UID %d)", seqNum, flagsResponse, uid))
 		}
 	}
