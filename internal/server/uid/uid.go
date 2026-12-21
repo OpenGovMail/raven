@@ -59,7 +59,17 @@ func HandleUID(deps ServerDeps, conn net.Conn, tag string, parts []string, state
 		return
 	}
 
+	// UID commands may report expunges, so bring the view up to date first.
+	// Not for SEARCH: its criteria can hold sequence numbers in the client's
+	// current numbering.
 	subCmd := strings.ToUpper(parts[2])
+	if userDB, err := deps.GetSelectedDB(state); err == nil {
+		if err := utils.SyncView(userDB, state, func(r string) { deps.SendResponse(conn, r) }, subCmd != "SEARCH"); err != nil {
+			deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
+			return
+		}
+	}
+
 	switch subCmd {
 	case "FETCH":
 		handleUIDFetch(deps, conn, tag, parts, state)
@@ -95,15 +105,8 @@ func handleUIDFetch(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 		items = "UID " + items
 	}
 
-	// Get appropriate database (user or role mailbox)
-	targetDB, err := deps.GetSelectedDB(state)
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
-		return
-	}
-
-	// Parse UID sequence set using the correct database
-	uids := utils.ParseUIDSequenceSetWithDB(uidSequence, state.SelectedMailboxID, targetDB)
+	// From the view, so * is the last UID the client knows.
+	uids := utils.UIDsInView(uidSequence, state)
 	if len(uids) == 0 {
 		// Non-existent UIDs are ignored without error - just return OK
 		deps.SendResponse(conn, fmt.Sprintf("%s OK UID FETCH completed", tag))
@@ -153,7 +156,7 @@ func handleUIDSearch(deps ServerDeps, conn net.Conn, tag string, parts []string,
 
 	matches, err := message.SearchMailboxMatchesTokens(
 		targetDB,
-		state.SelectedMailboxID,
+		state,
 		parts[searchStart:],
 		charset,
 		resolveStateEmail(state),
@@ -216,8 +219,8 @@ func handleUIDStore(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 		return
 	}
 
-	// Parse UID sequence set using the correct database
-	uids := utils.ParseUIDSequenceSetWithDB(uidSequence, state.SelectedMailboxID, targetDB)
+	// From the view, so * is the last UID the client knows.
+	uids := utils.UIDsInView(uidSequence, state)
 	if len(uids) == 0 {
 		// Non-existent UIDs are ignored without error
 		deps.SendResponse(conn, fmt.Sprintf("%s OK UID STORE completed", tag))
@@ -228,19 +231,16 @@ func handleUIDStore(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 	for _, uid := range uids {
 		// Get current flags, sequence number, message ID, and internal date
 		var currentFlags string
-		var seqNum int
 		var messageID int64
 		var internalDate string
 
 		err := targetDB.QueryRow(`
-			SELECT mm.message_id, mm.flags, mm.internal_date,
-				(SELECT COUNT(*) FROM message_mailbox mm2
-				 WHERE mm2.mailbox_id = mm.mailbox_id AND mm2.uid <= mm.uid) as seq_num
-			FROM message_mailbox mm
-			WHERE mm.mailbox_id = ? AND mm.uid = ?
-		`, state.SelectedMailboxID, uid).Scan(&messageID, &currentFlags, &internalDate, &seqNum)
+			SELECT message_id, flags, internal_date FROM message_mailbox
+			WHERE mailbox_id = ? AND uid = ?
+		`, state.SelectedMailboxID, uid).Scan(&messageID, &currentFlags, &internalDate)
 
-		if err != nil {
+		seqNum := utils.SeqOf(state, int64(uid))
+		if err != nil || seqNum == 0 {
 			// Non-existent UID is silently ignored
 			continue
 		}
@@ -268,11 +268,7 @@ func handleUIDStore(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 				log.Printf("Failed to move message %d to Spam: %v", messageID, err)
 			} else {
 				log.Printf("Auto-moved message %d to Spam folder (Junk flag added)", messageID)
-				// Send EXPUNGE notification to tell client the message is gone from this mailbox
-				if !silent {
-					deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", seqNum))
-				}
-				// Message was moved - don't send FETCH response since it's no longer in this mailbox
+				// Message was moved; the next command that may report expunges tells the client.
 				continue
 			}
 		} else if nonJunkAdded {
@@ -305,11 +301,7 @@ func handleUIDStore(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 				log.Printf("Failed to move message %d to %s: %v", messageID, targetFolder, err)
 			} else {
 				log.Printf("Auto-moved message %d to %s (NonJunk flag added)", messageID, targetFolder)
-				// Send EXPUNGE notification to tell client the message is gone from this mailbox
-				if !silent {
-					deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", seqNum))
-				}
-				// Message was moved - don't send FETCH response since it's no longer in this mailbox
+				// Message was moved; the next command that may report expunges tells the client.
 				continue
 			}
 		}
@@ -326,7 +318,13 @@ func handleUIDStore(deps ServerDeps, conn net.Conn, tag string, parts []string, 
 			return
 		}
 
-		// Send untagged FETCH response unless .SILENT
+		// Send untagged FETCH response unless .SILENT. A silent store records only
+		// the client's own change, so one another session made meanwhile is still reported.
+		if silent {
+			utils.NoteFlags(state, int64(uid), message.CalculateNewFlags(state.ViewFlags[int64(uid)], newFlags, dataItem))
+		} else {
+			utils.NoteFlags(state, int64(uid), updatedFlags)
+		}
 		if !silent {
 			flagsResponse := "()"
 			if updatedFlags != "" {
@@ -359,8 +357,8 @@ func handleUIDCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	uidSequence := parts[3]
 	destMailbox := strings.Trim(strings.Join(parts[4:], " "), "\"")
 
-	// Parse UID sequence set using the correct database
-	uids := utils.ParseUIDSequenceSetWithDB(uidSequence, state.SelectedMailboxID, targetDB)
+	// From the view, so * is the last UID the client knows.
+	uids := utils.UIDsInView(uidSequence, state)
 	if len(uids) == 0 {
 		// Non-existent UIDs are ignored without error
 		deps.SendResponse(conn, fmt.Sprintf("%s OK UID COPY completed", tag))
@@ -434,6 +432,9 @@ func handleUIDCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 		deps.SendResponse(conn, fmt.Sprintf("%s NO UID COPY failed: %v", tag, err))
 		return
 	}
+	if destMailboxID == state.SelectedMailboxID {
+		_ = utils.SyncView(targetDB, state, func(r string) { deps.SendResponse(conn, r) }, true)
+	}
 
 	deps.SendResponse(conn, fmt.Sprintf("%s OK UID COPY completed", tag))
 }
@@ -487,9 +488,9 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 		return
 	}
 
-	// Parse UID sequence set
+	// From the view, so * is the last UID the client knows.
 	uidSequence := parts[3]
-	uids := utils.ParseUIDSequenceSetWithDB(uidSequence, state.SelectedMailboxID, targetDB)
+	uids := utils.UIDsInView(uidSequence, state)
 	if len(uids) == 0 {
 		// Non-existent UIDs are ignored without error - just return OK
 		deps.SendResponse(conn, fmt.Sprintf("%s OK UID EXPUNGE completed", tag))
@@ -543,60 +544,12 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 		return
 	}
 
-	// Get all messages in the mailbox to calculate sequence numbers
-	allRows, err := targetDB.Query(`
-		SELECT id, uid FROM message_mailbox
-		WHERE mailbox_id = ?
-		ORDER BY uid ASC
-	`, state.SelectedMailboxID)
-
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO UID EXPUNGE failed: %v", tag, err))
-		return
-	}
-	defer func() { _ = allRows.Close() }()
-
-	// Build a map of message IDs to sequence numbers
-	sequenceMap := make(map[int64]int)
-	seqNum := 1
-	for allRows.Next() {
-		var id, uid int64
-		if err := allRows.Scan(&id, &uid); err == nil {
-			sequenceMap[id] = seqNum
-			seqNum++
-		}
-	}
-	_ = allRows.Close()
-
-	// Delete messages and send EXPUNGE responses
-	// Important: As we delete messages, sequence numbers change for subsequent messages
-	// We need to account for this by tracking how many messages we've deleted
-	deletedCount := 0
 	for _, msg := range messagesToDelete {
-		// Get the original sequence number for this message
-		originalSeqNum := sequenceMap[msg.id]
-
-		// Adjust for previously deleted messages in this EXPUNGE operation
-		// When we delete message N, all messages after it shift down by 1
-		adjustedSeqNum := originalSeqNum - deletedCount
-
-		// Send untagged EXPUNGE response with the adjusted sequence number
-		deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", adjustedSeqNum))
-
-		// Delete the message from the mailbox
-		_, err = targetDB.Exec(`DELETE FROM message_mailbox WHERE id = ?`, msg.id)
-		if err != nil {
+		if _, err := targetDB.Exec(`DELETE FROM message_mailbox WHERE id = ?`, msg.id); err != nil {
 			log.Printf("Failed to delete message %d (UID %d): %v", msg.id, msg.uid, err)
 		}
-
-		deletedCount++
 	}
-
-	// Update state tracking
-	state.LastMessageCount -= len(messagesToDelete)
-	if state.LastMessageCount < 0 {
-		state.LastMessageCount = 0
-	}
+	_ = utils.SyncView(targetDB, state, func(r string) { deps.SendResponse(conn, r) }, true)
 
 	// Send completion response
 	deps.SendResponse(conn, fmt.Sprintf("%s OK UID EXPUNGE completed", tag))

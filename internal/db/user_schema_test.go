@@ -175,6 +175,19 @@ func TestGetMailboxInfoPerUser(t *testing.T) {
 	}
 }
 
+func TestAddMessageToMailboxPerUserReservesWithInsert(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
+	if err := AddMessageToMailboxPerUser(db, 999, mailboxID, "", time.Now()); err == nil {
+		t.Fatal("adding a message that does not exist should fail")
+	}
+	if _, uidNext, _ := GetMailboxInfoPerUser(db, mailboxID); uidNext != 1 {
+		t.Errorf("uid_next = %d after a failed add, want 1", uidNext)
+	}
+}
+
 func TestReserveUIDsPerUser(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()

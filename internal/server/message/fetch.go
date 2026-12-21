@@ -33,18 +33,15 @@ func HandleFetchForUIDs(deps ServerDeps, conn net.Conn, tag string, uids []int, 
 	for _, uid := range uids {
 		// Get message details by UID
 		var messageID int64
-		var seqNum int
 		var flags sql.NullString
 
 		err := targetDB.QueryRow(`
-			SELECT mm.message_id, mm.flags,
-				(SELECT COUNT(*) FROM message_mailbox mm2
-				 WHERE mm2.mailbox_id = mm.mailbox_id AND mm2.uid <= mm.uid) as seq_num
-			FROM message_mailbox mm
-			WHERE mm.mailbox_id = ? AND mm.uid = ?
-		`, state.SelectedMailboxID, uid).Scan(&messageID, &flags, &seqNum)
+			SELECT message_id, flags FROM message_mailbox
+			WHERE mailbox_id = ? AND uid = ?
+		`, state.SelectedMailboxID, uid).Scan(&messageID, &flags)
 
-		if err != nil {
+		seqNum := utils.SeqOf(state, int64(uid))
+		if err != nil || seqNum == 0 {
 			// Non-existent UID is silently ignored
 			continue
 		}
@@ -100,36 +97,47 @@ func HandleFetch(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 		return
 	}
 
-	// Without *, rows past the highest number are never used. -1 means no limit in SQLite.
-	limit := -1
-	if !strings.Contains(sequence, "*") {
-		limit = 0
-		for _, f := range strings.FieldsFunc(sequence, func(r rune) bool { return r == ',' || r == ':' }) {
-			n, _ := strconv.Atoi(f)
-			limit = max(limit, n)
-		}
+	// New messages may be announced during FETCH, expunges may not.
+	if err := utils.SyncView(targetDB, state, func(r string) { deps.SendResponse(conn, r) }, false); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
+		return
 	}
 
-	// Read the mailbox once so every position comes from the same view.
+	// Nothing to fetch in an empty mailbox.
+	if len(state.UIDs) == 0 {
+		deps.SendResponse(conn, fmt.Sprintf("%s OK FETCH completed", tag))
+		return
+	}
+	seqNums := utils.ParseSequenceSet(sequence, len(state.UIDs))
+	if len(seqNums) == 0 {
+		deps.SendResponse(conn, fmt.Sprintf("%s BAD Invalid sequence number", tag))
+		return
+	}
+
+	type mailboxRow struct {
+		messageID int64
+		flags     sql.NullString
+	}
+	lo, hi := state.UIDs[seqNums[0]-1], state.UIDs[seqNums[0]-1]
+	for _, n := range seqNums {
+		lo, hi = min(lo, state.UIDs[n-1]), max(hi, state.UIDs[n-1])
+	}
 	rows, err := targetDB.Query(`SELECT message_id, uid, flags FROM message_mailbox
-		WHERE mailbox_id = ? ORDER BY uid ASC LIMIT ?`, state.SelectedMailboxID, limit)
+		WHERE mailbox_id = ? AND uid BETWEEN ? AND ?`, state.SelectedMailboxID, lo, hi)
 	if err != nil {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
 		return
 	}
-	type mailboxRow struct {
-		messageID, uid int64
-		flags          sql.NullString
-	}
-	var mailbox []mailboxRow
+	mailbox := map[int64]mailboxRow{}
 	for rows.Next() {
 		var r mailboxRow
-		if err := rows.Scan(&r.messageID, &r.uid, &r.flags); err != nil {
+		var uid int64
+		if err := rows.Scan(&r.messageID, &uid, &r.flags); err != nil {
 			_ = rows.Close()
 			deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
 			return
 		}
-		mailbox = append(mailbox, r)
+		mailbox[uid] = r
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
@@ -137,21 +145,13 @@ func HandleFetch(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 		return
 	}
 
-	// Nothing to fetch in an empty mailbox.
-	if len(mailbox) == 0 {
-		deps.SendResponse(conn, fmt.Sprintf("%s OK FETCH completed", tag))
-		return
-	}
-	// Resolve * and ranges against the rows already read, so both use the same view.
-	seqNums := utils.ParseSequenceSet(sequence, len(mailbox))
-	if len(seqNums) == 0 {
-		deps.SendResponse(conn, fmt.Sprintf("%s BAD Invalid sequence number", tag))
-		return
-	}
-
 	for _, seqNum := range seqNums {
-		r := mailbox[seqNum-1]
-		processFetchForMessage(deps, conn, r.messageID, r.uid, seqNum, r.flags.String, items, state)
+		uid := state.UIDs[seqNum-1]
+		r, ok := mailbox[uid]
+		if !ok {
+			continue // expunged by another session, not reported yet
+		}
+		processFetchForMessage(deps, conn, r.messageID, uid, seqNum, r.flags.String, items, state)
 	}
 
 	deps.SendResponse(conn, fmt.Sprintf("%s OK FETCH completed", tag))
@@ -191,6 +191,7 @@ func processFetchForMessage(deps ServerDeps, conn net.Conn, messageID, uid int64
 		responseParts = append(responseParts, fmt.Sprintf("UID %d", uid))
 	}
 	if strings.Contains(itemsUpper, "FLAGS") {
+		utils.NoteFlags(state, uid, flags)
 		if flags == "" {
 			flags = "()"
 		} else {
