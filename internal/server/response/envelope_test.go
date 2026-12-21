@@ -741,6 +741,19 @@ func TestParseAddressList_GroupNameWithComment(t *testing.T) {
 	}
 }
 
+// A missing semicolon should implicitly terminate the group
+// at the end of the address header.
+func TestParseAddressList_UnterminatedGroup(t *testing.T) {
+	input := "team: a@x.y, b@x.y"
+	want := "((NIL NIL \"team\" NIL) (NIL NIL \"a\" \"x.y\") (NIL NIL \"b\" \"x.y\") (NIL NIL NIL NIL))"
+
+	got := parseAddressList(input)
+
+	if got != want {
+		t.Errorf("parseAddressList(%q) = %q, want %q", input, got, want)
+	}
+}
+
 func TestParseAddressList_CombinedSyntax(t *testing.T) {
 	tests := []struct {
 		name  string

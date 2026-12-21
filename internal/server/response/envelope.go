@@ -413,6 +413,17 @@ func splitAddressList(addresses string) []addressToken {
 		}
 	}
 
+	// Treat the end of the header as the end of an underminated group.
+	if inGroup {
+		groupMembers := strings.TrimSpace(addresses[start:])
+		result = append(result, addressToken{
+			groupName: groupName,
+			value:     groupMembers,
+		})
+
+		return result
+	}
+
 	// The last mailbox may have no trailing comma.
 	address := strings.TrimSpace(addresses[start:])
 	if address != "" {
