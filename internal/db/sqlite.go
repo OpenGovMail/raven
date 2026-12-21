@@ -452,8 +452,7 @@ func CreateMailbox(db *sql.DB, userID int64, name string, specialUse string) (in
 		return 0, fmt.Errorf("mailbox name cannot be empty")
 	}
 
-	// Generate UID validity (Unix timestamp)
-	uidValidity := time.Now().Unix()
+	uidValidity := nextUIDValidity()
 
 	// Insert mailbox record
 	result, err := db.Exec(`

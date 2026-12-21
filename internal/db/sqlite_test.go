@@ -576,10 +576,16 @@ func TestDeleteMailbox(t *testing.T) {
 
 	domainID, _ := CreateDomain(db, "example.com")
 	userID, _ := CreateUser(db, "testuser", domainID)
-	_, _ = CreateMailbox(db, userID, "INBOX", "\\Inbox")
-	_, _ = CreateMailbox(db, userID, "TestFolder", "")
+	freezeUnixNow(t)
 
-	err := DeleteMailbox(db, userID, "TestFolder")
+	_, _ = CreateMailbox(db, userID, "INBOX", "\\Inbox")
+	oldID, _ := CreateMailbox(db, userID, "TestFolder", "")
+	oldUIDValidity, _, err := GetMailboxInfo(db, oldID)
+	if err != nil {
+		t.Fatalf("GetMailboxInfo failed: %v", err)
+	}
+
+	err = DeleteMailbox(db, userID, "TestFolder")
 	if err != nil {
 		t.Fatalf("DeleteMailbox failed: %v", err)
 	}
@@ -587,6 +593,18 @@ func TestDeleteMailbox(t *testing.T) {
 	exists, _ := MailboxExists(db, userID, "TestFolder")
 	if exists {
 		t.Error("Mailbox should not exist after deletion")
+	}
+
+	newID, err := CreateMailbox(db, userID, "TestFolder", "")
+	if err != nil {
+		t.Fatalf("CreateMailbox after deletion failed: %v", err)
+	}
+	newUIDValidity, _, err := GetMailboxInfo(db, newID)
+	if err != nil {
+		t.Fatalf("GetMailboxInfo after recreation failed: %v", err)
+	}
+	if newUIDValidity <= oldUIDValidity {
+		t.Errorf("Expected recreated mailbox UIDVALIDITY above %d, got %d", oldUIDValidity, newUIDValidity)
 	}
 }
 
