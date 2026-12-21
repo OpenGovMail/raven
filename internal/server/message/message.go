@@ -101,8 +101,13 @@ func HandleSearch(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 		return
 	}
 
+	if err := utils.SyncView(targetDB, state, func(r string) { deps.SendResponse(conn, r) }, false); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
+		return
+	}
+
 	email := resolveStateEmail(state)
-	matches, err := SearchMailboxMatchesTokens(targetDB, state.SelectedMailboxID, parts[searchStart:], charset, email, deps)
+	matches, err := SearchMailboxMatchesTokens(targetDB, state, parts[searchStart:], charset, email, deps)
 	if err != nil {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO Search failed: %v", tag, err))
 		return
@@ -121,23 +126,17 @@ func HandleSearch(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	deps.SendResponse(conn, fmt.Sprintf("%s OK SEARCH completed", tag))
 }
 
-// SearchMailboxMatches evaluates IMAP SEARCH criteria against a mailbox and
-// returns the matching sequence numbers and UIDs from the selected mailbox.
-func SearchMailboxMatches(targetDB *sql.DB, mailboxID int64, criteria string, charset string, email string, deps ServerDeps) ([]SearchMatch, error) {
-	return SearchMailboxMatchesTokens(targetDB, mailboxID, parseSearchTokens(criteria), charset, email, deps)
-}
-
 // SearchMailboxMatchesTokens evaluates already-tokenized IMAP SEARCH criteria.
 // This preserves multi-word string arguments that were parsed by the command layer.
-func SearchMailboxMatchesTokens(targetDB *sql.DB, mailboxID int64, tokens []string, charset string, email string, deps ServerDeps) ([]SearchMatch, error) {
+// Only messages in the client's view are searched; sequence numbers come from it.
+func SearchMailboxMatchesTokens(targetDB *sql.DB, state *models.ClientState, tokens []string, charset string, email string, deps ServerDeps) ([]SearchMatch, error) {
 	query := `
-		SELECT mm.message_id, mm.uid, mm.flags, mm.internal_date,
-		       ROW_NUMBER() OVER (ORDER BY mm.uid ASC) as seq_num
+		SELECT mm.message_id, mm.uid, mm.flags, mm.internal_date
 		FROM message_mailbox mm
 		WHERE mm.mailbox_id = ?
 		ORDER BY mm.uid ASC
 	`
-	rows, err := targetDB.Query(query, mailboxID)
+	rows, err := targetDB.Query(query, state.SelectedMailboxID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,12 +147,13 @@ func SearchMailboxMatchesTokens(targetDB *sql.DB, mailboxID int64, tokens []stri
 		var msg messageInfo
 		var flagsStr sql.NullString
 		var internalDate sql.NullTime
-		if err := rows.Scan(&msg.messageID, &msg.uid, &flagsStr, &internalDate, &msg.seqNum); err != nil {
+		if err := rows.Scan(&msg.messageID, &msg.uid, &flagsStr, &internalDate); err != nil {
 			continue
 		}
-		if flagsStr.Valid {
-			msg.flags = flagsStr.String
+		if msg.seqNum = utils.SeqOf(state, msg.uid); msg.seqNum == 0 {
+			continue
 		}
+		msg.flags = utils.SessionFlags(state, msg.uid, flagsStr.String)
 		if internalDate.Valid {
 			msg.internalDate = internalDate.Time
 		}
@@ -179,49 +179,6 @@ func SearchMailboxMatchesTokens(targetDB *sql.DB, mailboxID int64, tokens []stri
 	}
 
 	return matches, nil
-}
-
-// parseSearchTokens tokenizes search criteria
-func parseSearchTokens(criteria string) []string {
-	var tokens []string
-	var current strings.Builder
-	inQuotes := false
-	inParens := 0
-
-	for i := 0; i < len(criteria); i++ {
-		ch := criteria[i]
-
-		switch ch {
-		case '"':
-			inQuotes = !inQuotes
-			current.WriteByte(ch)
-		case '(':
-			if !inQuotes {
-				inParens++
-			}
-			current.WriteByte(ch)
-		case ')':
-			if !inQuotes {
-				inParens--
-			}
-			current.WriteByte(ch)
-		case ' ', '\t':
-			if inQuotes || inParens > 0 {
-				current.WriteByte(ch)
-			} else if current.Len() > 0 {
-				tokens = append(tokens, current.String())
-				current.Reset()
-			}
-		default:
-			current.WriteByte(ch)
-		}
-	}
-
-	if current.Len() > 0 {
-		tokens = append(tokens, current.String())
-	}
-
-	return tokens
 }
 
 // matchesSearchCriteria checks if a message matches the search criteria
@@ -850,8 +807,14 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 		return
 	}
 
+	// New messages may be announced during STORE, expunges may not.
+	if err := utils.SyncView(userDB, state, func(r string) { deps.SendResponse(conn, r) }, false); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
+		return
+	}
+
 	// Parse sequence set
-	sequences := utils.ParseSequenceSetWithDB(sequenceSet, state.SelectedMailboxID, userDB)
+	sequences := utils.ParseSequenceSet(sequenceSet, len(state.UIDs))
 	if len(sequences) == 0 {
 		deps.SendResponse(conn, fmt.Sprintf("%s BAD Invalid sequence set", tag))
 		return
@@ -859,19 +822,15 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 
 	// Process each message in the sequence
 	for _, seqNum := range sequences {
-		// Get message by sequence number
-		query := `
-			SELECT mm.message_id, mm.uid, mm.flags, mm.internal_date
-			FROM message_mailbox mm
-			WHERE mm.mailbox_id = ?
-			ORDER BY mm.uid ASC
-			LIMIT 1 OFFSET ?
-		`
-		var messageID, uid int64
+		uid := state.UIDs[seqNum-1]
+		var messageID int64
 		var currentFlags, internalDate string
-		err := userDB.QueryRow(query, state.SelectedMailboxID, seqNum-1).Scan(&messageID, &uid, &currentFlags, &internalDate)
+		err := userDB.QueryRow(`
+			SELECT message_id, flags, internal_date FROM message_mailbox
+			WHERE mailbox_id = ? AND uid = ?
+		`, state.SelectedMailboxID, uid).Scan(&messageID, &currentFlags, &internalDate)
 		if err != nil {
-			// Message not found - skip
+			// Expunged by another session - skip
 			continue
 		}
 
@@ -898,11 +857,7 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 				log.Printf("Failed to move message %d to Spam: %v", messageID, err)
 			} else {
 				log.Printf("Auto-moved message %d to Spam folder (Junk flag added)", messageID)
-				// Send EXPUNGE notification to tell client the message is gone from this mailbox
-				if !silent {
-					deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", seqNum))
-				}
-				// Message was moved - don't send FETCH response since it's no longer in this mailbox
+				// Message was moved; the next command that may report expunges tells the client.
 				continue
 			}
 		} else if nonJunkAdded {
@@ -935,11 +890,7 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 				log.Printf("Failed to move message %d to %s: %v", messageID, targetFolder, err)
 			} else {
 				log.Printf("Auto-moved message %d to %s (NonJunk flag added)", messageID, targetFolder)
-				// Send EXPUNGE notification to tell client the message is gone from this mailbox
-				if !silent {
-					deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", seqNum))
-				}
-				// Message was moved - don't send FETCH response since it's no longer in this mailbox
+				// Message was moved; the next command that may report expunges tells the client.
 				continue
 			}
 		}
@@ -952,12 +903,15 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 			continue
 		}
 
-		// Send untagged FETCH response unless .SILENT
+		// Send untagged FETCH response unless .SILENT. A silent store records only
+		// the client's own change, so one another session made meanwhile is still reported.
+		if silent {
+			utils.NoteFlags(state, uid, CalculateNewFlags(state.ViewFlags[uid], newFlags, dataItem))
+		} else {
+			utils.NoteFlags(state, uid, updatedFlags)
+		}
 		if !silent {
-			flagsFormatted := "()"
-			if updatedFlags != "" {
-				flagsFormatted = fmt.Sprintf("(%s)", updatedFlags)
-			}
+			flagsFormatted := fmt.Sprintf("(%s)", utils.SessionFlags(state, uid, updatedFlags))
 			deps.SendResponse(conn, fmt.Sprintf("* %d FETCH (FLAGS %s)", seqNum, flagsFormatted))
 		}
 	}
@@ -998,48 +952,7 @@ func flagSetToString(flagSet map[string]bool) string {
 
 // CalculateNewFlags determines the new flags based on the operation
 func CalculateNewFlags(currentFlags string, newFlags []string, operation string) string {
-	// Parse current flags into a map
-	flagMap := make(map[string]bool)
-	if currentFlags != "" {
-		for _, flag := range strings.Fields(currentFlags) {
-			flagMap[flag] = true
-		}
-	}
-
-	switch operation {
-	case "FLAGS":
-		// Replace all flags (except \Recent which server manages)
-		flagMap = make(map[string]bool)
-		for _, flag := range newFlags {
-			if flag != "\\Recent" {
-				flagMap[flag] = true
-			}
-		}
-
-	case "+FLAGS":
-		// Add flags
-		for _, flag := range newFlags {
-			if flag != "\\Recent" {
-				flagMap[flag] = true
-			}
-		}
-
-	case "-FLAGS":
-		// Remove flags
-		for _, flag := range newFlags {
-			if flag != "\\Recent" {
-				delete(flagMap, flag)
-			}
-		}
-	}
-
-	// Convert map back to string
-	var flags []string
-	for flag := range flagMap {
-		flags = append(flags, flag)
-	}
-
-	return strings.Join(flags, " ")
+	return utils.CalculateNewFlags(currentFlags, newFlags, operation)
 }
 
 // ===== COPY =====
@@ -1083,8 +996,15 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		return
 	}
 
+	// Resolve the sequence set against the numbering the client used, and
+	// report expunges only once the copy is done.
+	if err := utils.SyncView(targetDB, state, func(r string) { deps.SendResponse(conn, r) }, false); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
+		return
+	}
+
 	// Parse sequence set
-	sequences := utils.ParseSequenceSetWithDB(sequenceSet, state.SelectedMailboxID, targetDB)
+	sequences := utils.ParseSequenceSet(sequenceSet, len(state.UIDs))
 	if len(sequences) == 0 {
 		deps.SendResponse(conn, fmt.Sprintf("%s BAD Invalid sequence set", tag))
 		return
@@ -1111,13 +1031,8 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get the next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
+	// Take UIDs from uid_next, so UIDs in the destination keep increasing.
+	nextUID, err := db.ReserveUIDsPerUser(tx, destMailboxID, len(sequences))
 
 	if err != nil {
 		deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
@@ -1131,27 +1046,20 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		var flags, internalDate string
 
 		err = tx.QueryRow(`
-			SELECT mm.message_id, mm.flags, mm.internal_date
-			FROM message_mailbox mm
-			WHERE mm.mailbox_id = ?
-			ORDER BY mm.uid
-			LIMIT 1 OFFSET ?
-		`, state.SelectedMailboxID, seqNum-1).Scan(&messageID, &flags, &internalDate)
+			SELECT message_id, flags, internal_date FROM message_mailbox
+			WHERE mailbox_id = ? AND uid = ?
+		`, state.SelectedMailboxID, state.UIDs[seqNum-1]).Scan(&messageID, &flags, &internalDate)
 
+		if err == sql.ErrNoRows {
+			continue // expunged by another session; reported before the OK
+		}
 		if err != nil {
 			deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
 			return
 		}
 
 		// Prepare flags for copy - preserve existing flags and add \Recent
-		copyFlags := flags
-		if !strings.Contains(copyFlags, `\Recent`) {
-			if copyFlags == "" {
-				copyFlags = `\Recent`
-			} else {
-				copyFlags = copyFlags + ` \Recent`
-			}
-		}
+		copyFlags := utils.WithRecentFlag(flags)
 
 		// Insert message into destination mailbox
 		_, err = tx.Exec(`
@@ -1173,6 +1081,7 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
 		return
 	}
+	_ = utils.SyncView(targetDB, state, func(r string) { deps.SendResponse(conn, r) }, true)
 
 	deps.SendResponse(conn, fmt.Sprintf("%s OK COPY completed", tag))
 }
@@ -1203,23 +1112,19 @@ func MoveMessageToMailbox(userDB *sql.DB, messageID int64, sourceMailboxID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get the next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
+	// Take the UID from uid_next, so UIDs in the destination keep increasing.
+	nextUID, err := db.ReserveUIDsPerUser(tx, destMailboxID, 1)
 
 	if err != nil {
 		return fmt.Errorf("failed to get next UID: %w", err)
 	}
 
-	// Insert message into destination mailbox (preserve flags and internal date)
+	// Insert message into destination mailbox (preserve flags and internal date, marking arrival as \Recent)
+	destFlags := utils.WithRecentFlag(flags)
 	_, err = tx.Exec(`
 		INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date, previous_mailbox_id)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, messageID, destMailboxID, nextUID, flags, internalDate, previousMailboxID)
+	`, messageID, destMailboxID, nextUID, destFlags, internalDate, previousMailboxID)
 
 	if err != nil {
 		return fmt.Errorf("failed to insert into destination: %w", err)
@@ -1376,6 +1281,7 @@ func HandleAppendWithReader(deps ServerDeps, reader io.Reader, conn net.Conn, ta
 
 	// Add message to mailbox
 	internalDate := time.Now()
+	flags = utils.WithRecentFlag(flags)
 	err = db.AddMessageToMailboxPerUser(userDB, messageID, mailboxID, flags, internalDate)
 	if err != nil {
 		log.Printf("Failed to add message to mailbox: %v", err)
@@ -1399,167 +1305,18 @@ func HandleAppendWithReader(deps ServerDeps, reader io.Reader, conn net.Conn, ta
 	}
 
 	log.Printf("Message appended to folder '%s' with UID %d", folder, newUID)
+
+	if mailboxID == state.SelectedMailboxID {
+		_ = utils.SyncView(userDB, state, func(r string) { deps.SendResponse(conn, r) }, true)
+	}
 
 	// Send success response with APPENDUID (RFC 4315 - UIDPLUS extension)
 	deps.SendResponse(conn, fmt.Sprintf("%s OK [APPENDUID %d %d] APPEND completed", tag, uidValidity, newUID))
 }
 
-// handleAppend handles the APPEND command to add a message to a mailbox (legacy - kept for compatibility)
+// HandleAppend is HandleAppendWithReader reading the literal straight from conn.
 func HandleAppend(deps ServerDeps, conn net.Conn, tag string, parts []string, fullLine string, state *models.ClientState) {
-	if !state.Authenticated {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO Please authenticate first", tag))
-		return
-	}
-
-	if len(parts) < 3 {
-		deps.SendResponse(conn, fmt.Sprintf("%s BAD APPEND requires folder name", tag))
-		return
-	}
-
-	// Get user database
-	userDB, err := deps.GetUserDB(resolveStateEmail(state))
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO Database error", tag))
-		return
-	}
-
-	// Parse folder name (could be quoted)
-	folder := strings.Trim(parts[2], "\"")
-
-	// Validate folder exists using the database with new schema
-	mailboxID, err := db.GetMailboxByNamePerUser(userDB, folder)
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO [TRYCREATE] Folder does not exist", tag))
-		return
-	}
-
-	// Parse optional flags and date/time
-	// Format: tag APPEND folder [(flags)] [date-time] {size}
-	var flags string
-
-	// Look for flags in parentheses
-	if strings.Contains(fullLine, "(") && strings.Contains(fullLine, ")") {
-		startIdx := strings.Index(fullLine, "(")
-		endIdx := strings.Index(fullLine, ")")
-		if startIdx < endIdx {
-			flags = fullLine[startIdx+1 : endIdx]
-		}
-	}
-
-	// Look for literal size indicator {size} or {size+}
-	literalStartIdx := strings.Index(fullLine, "{")
-	literalEndIdx := strings.Index(fullLine, "}")
-
-	if literalStartIdx == -1 || literalEndIdx == -1 || literalStartIdx > literalEndIdx {
-		deps.SendResponse(conn, fmt.Sprintf("%s BAD APPEND requires message size", tag))
-		return
-	}
-
-	// Extract the size and check for LITERAL+ (RFC 4466)
-	sizeStr := fullLine[literalStartIdx+1 : literalEndIdx]
-	isLiteralPlus := strings.HasSuffix(sizeStr, "+")
-	if isLiteralPlus {
-		sizeStr = strings.TrimSuffix(sizeStr, "+")
-	}
-
-	var messageSize int
-	_, _ = fmt.Sscanf(sizeStr, "%d", &messageSize)
-
-	if messageSize <= 0 || messageSize > 50*1024*1024 { // Max 50MB
-		deps.SendResponse(conn, fmt.Sprintf("%s NO Message size invalid or too large", tag))
-		return
-	}
-
-	// Send continuation response only for synchronizing literals
-	// RFC 4466: LITERAL+ ({size+}) means client sends data immediately without waiting
-	if !isLiteralPlus {
-		deps.SendResponse(conn, "+ Ready for literal data")
-	}
-
-	// Read the message data using io.ReadFull to ensure we read exactly messageSize bytes
-	messageData := make([]byte, messageSize)
-
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
-	log.Printf("APPEND expecting %d bytes literal", messageSize)
-
-	n, err := io.ReadFull(conn, messageData)
-	if err != nil {
-		log.Printf("Error reading message data: expected %d bytes, read %d bytes, error: %v", messageSize, n, err)
-		deps.SendResponse(conn, fmt.Sprintf("%s NO Failed to read message data", tag))
-		return
-	}
-
-	log.Printf("APPEND successfully read %d bytes", n)
-
-	// Read and discard the trailing CRLF after the literal data
-	// RFC 3501: The client sends CRLF after the literal data
-	// Use a short timeout to avoid delays
-	crlfBuf := make([]byte, 2)
-	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	n, err = conn.Read(crlfBuf)
-	if err != nil {
-		log.Printf("Warning: Failed to read trailing CRLF after literal data: %v", err)
-		// Continue anyway - some clients might not send it
-	} else if n > 0 && len(crlfBuf) > 0 && (crlfBuf[0] != '\r' && crlfBuf[0] != '\n') {
-		log.Printf("Warning: Expected CRLF after literal data, got: %v", crlfBuf[:n])
-		// Continue anyway - be lenient with protocol violations
-	}
-
-	rawMessage := string(messageData)
-
-	// Ensure message has CRLF line endings
-	if !strings.Contains(rawMessage, "\r\n") {
-		rawMessage = strings.ReplaceAll(rawMessage, "\n", "\r\n")
-	}
-
-	// Parse and store message using new schema
-	parsed, err := parser.ParseMIMEMessage(rawMessage)
-	if err != nil {
-		log.Printf("Failed to parse message: %v", err)
-		deps.SendResponse(conn, fmt.Sprintf("%s NO [SERVERBUG] Failed to parse message", tag))
-		return
-	}
-
-	// Get shared database for blob deduplication
-	sharedDB := deps.GetSharedDB()
-
-	// Store message in database with S3 support and shared blob deduplication
-	s3Storage := deps.GetS3Storage()
-	messageID, err := parser.StoreMessagePerUserWithSharedDBAndS3(sharedDB, userDB, parsed, s3Storage)
-	if err != nil {
-		log.Printf("Failed to store message: %v", err)
-		deps.SendResponse(conn, fmt.Sprintf("%s NO [SERVERBUG] Failed to save message", tag))
-		return
-	}
-
-	// Add message to mailbox
-	internalDate := time.Now()
-	err = db.AddMessageToMailboxPerUser(userDB, messageID, mailboxID, flags, internalDate)
-	if err != nil {
-		log.Printf("Failed to add message to mailbox: %v", err)
-		deps.SendResponse(conn, fmt.Sprintf("%s NO [SERVERBUG] Failed to add message to mailbox", tag))
-		return
-	}
-
-	// Get UID validity for APPENDUID response
-	uidValidity, _, err := db.GetMailboxInfoPerUser(userDB, mailboxID)
-	if err != nil {
-		uidValidity = 1
-	}
-
-	// Get the UID assigned to the message
-	var newUID int64
-	query := "SELECT uid FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?"
-	err = userDB.QueryRow(query, messageID, mailboxID).Scan(&newUID)
-	if err != nil {
-		log.Printf("Failed to get new UID: %v", err)
-		newUID = 1
-	}
-
-	log.Printf("Message appended to folder '%s' with UID %d", folder, newUID)
-
-	// Send success response with APPENDUID (RFC 4315 - UIDPLUS extension)
-	deps.SendResponse(conn, fmt.Sprintf("%s OK [APPENDUID %d %d] APPEND completed", tag, uidValidity, newUID))
+	HandleAppendWithReader(deps, conn, conn, tag, parts, fullLine, state)
 }
 
 // ===== EXPUNGE =====
@@ -1600,8 +1357,11 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 		return
 	}
 
-	// Query for all messages with \Deleted flag, ordered by sequence number
-	// We need to get the sequence numbers before deletion
+	// Load the view first, so the messages removed below are reported against it.
+	send := func(r string) { deps.SendResponse(conn, r) }
+	_ = utils.SyncView(userDB, state, send, true)
+
+	// Query for all messages with \Deleted flag
 	rows, err := userDB.Query(`
 		SELECT id, uid FROM message_mailbox
 		WHERE mailbox_id = ? AND flags LIKE '%\Deleted%'
@@ -1628,63 +1388,10 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	}
 	_ = rows.Close()
 
-	// If no messages to delete, just return OK
-	if len(messagesToDelete) == 0 {
-		deps.SendResponse(conn, fmt.Sprintf("%s OK EXPUNGE completed", tag))
-		return
-	}
-
-	// Get all messages in the mailbox to calculate sequence numbers
-	allRows, err := userDB.Query(`
-		SELECT id, uid FROM message_mailbox
-		WHERE mailbox_id = ?
-		ORDER BY uid ASC
-	`, state.SelectedMailboxID)
-
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO EXPUNGE failed: %v", tag, err))
-		return
-	}
-	defer func() { _ = allRows.Close() }()
-
-	// Build a map of message IDs to sequence numbers
-	sequenceMap := make(map[int64]int)
-	seqNum := 1
-	for allRows.Next() {
-		var id, uid int64
-		if err := allRows.Scan(&id, &uid); err == nil {
-			sequenceMap[id] = seqNum
-			seqNum++
-		}
-	}
-	_ = allRows.Close()
-
-	// Delete messages and send EXPUNGE responses
-	// Important: As we delete messages, sequence numbers change for subsequent messages
-	// We need to account for this by tracking how many messages we've deleted
-	deletedCount := 0
 	for _, msg := range messagesToDelete {
-		// Get the original sequence number for this message
-		originalSeqNum := sequenceMap[msg.id]
-
-		// Adjust for previously deleted messages in this EXPUNGE operation
-		// When we delete message N, all messages after it shift down by 1
-		adjustedSeqNum := originalSeqNum - deletedCount
-
-		// Send untagged EXPUNGE response with the adjusted sequence number
-		deps.SendResponse(conn, fmt.Sprintf("* %d EXPUNGE", adjustedSeqNum))
-
-		// Delete the message from the mailbox
 		_, _ = userDB.Exec(`DELETE FROM message_mailbox WHERE id = ?`, msg.id)
-
-		deletedCount++
 	}
-
-	// Update state tracking
-	state.LastMessageCount -= len(messagesToDelete)
-	if state.LastMessageCount < 0 {
-		state.LastMessageCount = 0
-	}
+	_ = utils.SyncView(userDB, state, send, true)
 
 	// Send completion response
 	deps.SendResponse(conn, fmt.Sprintf("%s OK EXPUNGE completed", tag))
@@ -1719,34 +1426,7 @@ func HandleCheck(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 		return
 	}
 
-	// Perform checkpoint operations for the currently selected mailbox
-	// This involves resolving the server's in-memory state with the state on disk
-	// In our implementation, this is similar to NOOP but emphasizes housekeeping
-
-	// Get current mailbox state
-	currentCount, err := db.GetMessageCountPerUser(userDB, state.SelectedMailboxID)
-	if err != nil {
-		// If there's a database error, still complete normally per RFC 3501
-		// CHECK should always succeed even if housekeeping fails
-		deps.SendResponse(conn, fmt.Sprintf("%s OK CHECK completed", tag))
-		return
-	}
-
-	currentRecent, err := db.GetRecentCountPerUser(userDB, state.SelectedMailboxID)
-	if err != nil {
-		currentRecent = 0
-	}
-
-	// Update state tracking to ensure in-memory state matches database
-	// This is the "checkpoint" - synchronizing cached state with actual state
-	state.LastMessageCount = currentCount
-	state.LastRecentCount = currentRecent
-
-	// Note: Unlike NOOP, CHECK does not guarantee sending EXISTS responses
-	// Per RFC 3501: "There is no guarantee that an EXISTS untagged response
-	// will happen as a result of CHECK. NOOP, not CHECK, SHOULD be used for
-	// new message polling."
-	// Therefore, we do NOT send untagged responses here
+	_ = utils.SyncView(userDB, state, func(r string) { deps.SendResponse(conn, r) }, true)
 
 	// Always complete successfully per RFC 3501
 	deps.SendResponse(conn, fmt.Sprintf("%s OK CHECK completed", tag))

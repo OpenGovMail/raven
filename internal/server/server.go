@@ -213,5 +213,5 @@ func (s *IMAPServer) HandleSSLConnection(conn net.Conn) {
 		s.sendGreeting(conn, true)
 		handleClient(s, conn, state)
 	}
-	auth.HandleSSLConnection(clientHandler, conn)
+	auth.HandleSSLConnection(clientHandler, conn, s.certPath, s.keyPath)
 }

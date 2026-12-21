@@ -705,10 +705,7 @@ func getEnvOrDefault(key, defaultValue string) string {
 
 // ===== HANDLE SSL CONNECTION =====
 
-func HandleSSLConnection(clientHandler ClientHandler, conn net.Conn) {
-	certPath := "/certs/fullchain.pem"
-	keyPath := "/certs/privkey.pem"
-
+func HandleSSLConnection(clientHandler ClientHandler, conn net.Conn, certPath, keyPath string) {
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		log.Printf("Failed to load TLS cert/key: %v", err)

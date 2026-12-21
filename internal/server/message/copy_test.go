@@ -546,3 +546,36 @@ func TestCopyCommand_AtomicOperation(t *testing.T) {
 		t.Errorf("Expected count to increase by 1, initial: %d, final: %d", initialCount, finalCount)
 	}
 }
+
+// COPY and UID COPY take UIDs from uid_next, so later messages get UIDs no copy has.
+func TestCopyAdvancesUIDNext(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+	database := server.GetDatabaseFromServer(srv)
+	server.InsertTestMail(t, database, "testuser", "m1", "a@example.com", "testuser@localhost", "INBOX")
+	server.InsertTestMail(t, database, "testuser", "m2", "a@example.com", "testuser@localhost", "INBOX")
+	srv.HandleSelect(server.NewMockConn(), "S", []string{"S", "SELECT", "INBOX"}, state)
+	userDB := server.GetUserDBByID(t, database, state.UserID)
+
+	for _, tc := range []struct {
+		tag string
+		run func(*server.MockConn)
+	}{
+		{"C", func(c *server.MockConn) { srv.HandleCopy(c, "C", []string{"C", "COPY", "1", "Trash"}, state) }},
+		{"U", func(c *server.MockConn) { srv.HandleUID(c, "U", []string{"U", "UID", "COPY", "2", "Trash"}, state) }},
+	} {
+		conn := server.NewMockConn()
+		tc.run(conn)
+		if got := conn.GetWrittenData(); !strings.Contains(got, tc.tag+" OK") {
+			t.Fatalf("%s failed: %q", tc.tag, got)
+		}
+		var maxUID, uidNext int64
+		if err := userDB.QueryRow(`SELECT COALESCE(MAX(mm.uid), 0), m.uid_next FROM mailboxes m
+			LEFT JOIN message_mailbox mm ON mm.mailbox_id = m.id WHERE m.name = 'Trash'`).Scan(&maxUID, &uidNext); err != nil {
+			t.Fatal(err)
+		}
+		if maxUID == 0 || uidNext <= maxUID {
+			t.Fatalf("after %s, Trash has UID %d but uid_next %d", tc.tag, maxUID, uidNext)
+		}
+	}
+}

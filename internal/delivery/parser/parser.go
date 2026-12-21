@@ -838,14 +838,6 @@ func reconstructPartDFS(buf *bytes.Buffer, sharedDB *sql.DB, node *PartNode, s3S
 	}
 }
 
-// getStringField safely gets a string field from a map, returning empty string if not found
-func getStringField(m map[string]interface{}, key string) string {
-	if val, ok := m[key].(string); ok {
-		return val
-	}
-	return ""
-}
-
 // writePartHeaders writes the MIME headers for a message part
 func writePartHeaders(buf *bytes.Buffer, part map[string]interface{}) {
 	contentType := part["content_type"].(string)

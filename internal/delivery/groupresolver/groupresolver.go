@@ -2,7 +2,6 @@ package groupresolver
 
 import (
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -353,36 +352,4 @@ func buildHTTPClient() *http.Client {
 		Transport: &http.Transport{TLSClientConfig: tlsConfig},
 		Timeout:   10 * time.Second,
 	}
-}
-
-// extractJWTExpiry extracts the expiry time from a JWT token
-func extractJWTExpiry(token string) (time.Time, error) {
-	// JWT format: header.payload.signature
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return time.Time{}, fmt.Errorf("invalid JWT format")
-	}
-
-	// Decode payload (base64url encoded)
-	payload := parts[1]
-
-	// Decode the base64url payload
-	decoded, err := base64.RawURLEncoding.DecodeString(payload)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to decode JWT payload: %w", err)
-	}
-
-	var claims struct {
-		Exp int64 `json:"exp"`
-	}
-
-	if err := json.Unmarshal(decoded, &claims); err != nil {
-		return time.Time{}, fmt.Errorf("failed to parse JWT claims: %w", err)
-	}
-
-	if claims.Exp == 0 {
-		return time.Time{}, fmt.Errorf("no exp claim in JWT")
-	}
-
-	return time.Unix(claims.Exp, 0), nil
 }

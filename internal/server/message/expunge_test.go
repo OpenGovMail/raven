@@ -264,14 +264,11 @@ func TestExpungeCommand_StateUpdate(t *testing.T) {
 		t.Fatalf("Failed to mark message as deleted: %v", err)
 	}
 
-	// Set initial state
-	state.LastMessageCount = 2
-
 	srv.HandleExpunge(conn, "E005", []string{"E005", "EXPUNGE"}, state)
 
 	// Verify state was updated
-	if state.LastMessageCount != 1 {
-		t.Errorf("Expected LastMessageCount to be 1, got %d", state.LastMessageCount)
+	if len(state.UIDs) != 1 {
+		t.Errorf("Expected 1 message left in view, got %v", state.UIDs)
 	}
 
 	// Mailbox should still be selected

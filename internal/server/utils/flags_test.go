@@ -39,18 +39,32 @@ func TestCalculateNewFlags_ReplaceWithEmpty(t *testing.T) {
 }
 
 func TestCalculateNewFlags_RecentPreservedOnReplace(t *testing.T) {
-	currentFlags := "\\Seen \\Recent"
-	newFlags := []string{"\\Answered", "\\Recent"}
+	currentFlags := `\Recent`
+	newFlags := []string{`\Seen`}
 	operation := "FLAGS"
 
 	result := CalculateNewFlags(currentFlags, newFlags, operation)
 
-	// \\Recent in newFlags should be ignored (server-managed)
-	if strings.Contains(result, "\\Recent") {
-		t.Error("\\Recent should not be added via FLAGS operation")
+	if !strings.Contains(result, `\Recent`) {
+		t.Errorf("Expected existing \\Recent flag to be preserved on FLAGS, got %q", result)
 	}
-	if !strings.Contains(result, "\\Answered") {
-		t.Error("Expected \\Answered flag")
+	if !strings.Contains(result, `\Seen`) {
+		t.Errorf("Expected \\Seen flag, got %q", result)
+	}
+}
+
+func TestCalculateNewFlags_ReplaceCannotAddRecent(t *testing.T) {
+	currentFlags := `\Seen`
+	newFlags := []string{`\Answered`, `\Recent`, `\recent`}
+	operation := "FLAGS"
+
+	result := CalculateNewFlags(currentFlags, newFlags, operation)
+
+	if strings.Contains(strings.ToLower(result), `\recent`) {
+		t.Errorf("\\Recent should not be added via FLAGS operation, got %q", result)
+	}
+	if !strings.Contains(result, `\Answered`) {
+		t.Errorf("Expected \\Answered flag, got %q", result)
 	}
 }
 
@@ -106,13 +120,13 @@ func TestCalculateNewFlags_AddDuplicateFlags(t *testing.T) {
 
 func TestCalculateNewFlags_AddRecentIgnored(t *testing.T) {
 	currentFlags := "\\Seen"
-	newFlags := []string{"\\Recent", "\\Flagged"}
+	newFlags := []string{"\\Recent", "\\recent", "\\Flagged"}
 	operation := "+FLAGS"
 
 	result := CalculateNewFlags(currentFlags, newFlags, operation)
 
-	if strings.Contains(result, "\\Recent") {
-		t.Error("\\Recent should not be added (server-managed)")
+	if strings.Contains(strings.ToLower(result), "\\recent") {
+		t.Errorf("\\Recent should not be added (server-managed), got %q", result)
 	}
 	if !strings.Contains(result, "\\Seen") {
 		t.Error("Expected \\Seen flag to remain")
@@ -169,12 +183,15 @@ func TestCalculateNewFlags_RemoveAllFlags(t *testing.T) {
 
 func TestCalculateNewFlags_RemoveRecentIgnored(t *testing.T) {
 	currentFlags := "\\Seen \\Recent"
-	newFlags := []string{"\\Recent"}
+	newFlags := []string{"\\Recent", "\\recent"}
 	operation := "-FLAGS"
 
 	result := CalculateNewFlags(currentFlags, newFlags, operation)
 
 	// Should not remove \\Recent (server-managed)
+	if !strings.Contains(result, "\\Recent") {
+		t.Errorf("Expected \\Recent to remain, got %q", result)
+	}
 	if !strings.Contains(result, "\\Seen") {
 		t.Error("Expected \\Seen to remain")
 	}
@@ -205,6 +222,48 @@ func TestCalculateNewFlags_EmptyCurrentFlags(t *testing.T) {
 
 	if !strings.Contains(result, "\\Seen") {
 		t.Error("Expected \\Seen flag")
+	}
+}
+
+func TestWithRecentFlag(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "empty input",
+			input:    "",
+			expected: `\Recent`,
+		},
+		{
+			name:     "preserves existing flags",
+			input:    `\Seen`,
+			expected: `\Seen \Recent`,
+		},
+		{
+			name:     "deduplicates client-supplied recent",
+			input:    `\Recent \Seen \Recent`,
+			expected: `\Seen \Recent`,
+		},
+		{
+			name:     "strips case-insensitive recent",
+			input:    `\recent`,
+			expected: `\Recent`,
+		},
+		{
+			name:     "strips mixed-case recent alongside other flags",
+			input:    `\recent \Seen \RECENT`,
+			expected: `\Seen \Recent`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := WithRecentFlag(tc.input); got != tc.expected {
+				t.Errorf("WithRecentFlag(%q) = %q, want %q", tc.input, got, tc.expected)
+			}
+		})
 	}
 }
 

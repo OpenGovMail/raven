@@ -146,16 +146,19 @@ func GetMailboxInfoPerUser(db *sql.DB, mailboxID int64) (uidValidity, uidNext in
 	return
 }
 
-func IncrementUIDNextPerUser(db *sql.DB, mailboxID int64) (int64, error) {
-	var currentUID int64
-	err := db.QueryRow("SELECT uid_next FROM mailboxes WHERE id = ?", mailboxID).Scan(&currentUID)
-	if err != nil {
-		return 0, err
-	}
-
-	newUID := currentUID
-	_, err = db.Exec("UPDATE mailboxes SET uid_next = uid_next + 1 WHERE id = ?", mailboxID)
-	return newUID, err
+// ReserveUIDsPerUser takes n UIDs from the mailbox in one statement, so two
+// sessions never get the same UID, and returns the first. uid_next is first
+// raised above any UID already in use, which older COPY code left behind.
+func ReserveUIDsPerUser(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, mailboxID int64, n int) (int64, error) {
+	var next int64
+	err := q.QueryRow(`
+		UPDATE mailboxes SET uid_next = MAX(uid_next,
+			(SELECT COALESCE(MAX(uid), 0) + 1 FROM message_mailbox WHERE mailbox_id = mailboxes.id)) + ?
+		WHERE id = ? RETURNING uid_next
+	`, n, mailboxID).Scan(&next)
+	return next - int64(n), err
 }
 
 func MailboxExistsPerUser(db *sql.DB, mailboxName string) (bool, error) {
@@ -375,17 +378,25 @@ func renameInboxPerUser(db *sql.DB, newName string) error {
 // Message management functions for per-user databases
 
 func AddMessageToMailboxPerUser(db *sql.DB, messageID, mailboxID int64, flags string, internalDate time.Time) error {
-	// Get next UID for this mailbox
-	uid, err := IncrementUIDNextPerUser(db, mailboxID)
+	// One transaction, so messages become visible in UID order: a session's view
+	// only picks up UIDs above the last one it has.
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
 
-	_, err = db.Exec(`
+	uid, err := ReserveUIDsPerUser(tx, mailboxID, 1)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`
 		INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date)
 		VALUES (?, ?, ?, ?, ?)
-	`, messageID, mailboxID, uid, flags, internalDate)
-	return err
+	`, messageID, mailboxID, uid, flags, internalDate); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func GetMessagesByMailboxPerUser(db *sql.DB, mailboxID int64) ([]int64, error) {
@@ -425,13 +436,111 @@ func GetUnseenCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
 	return count, err
 }
 
+func stripRecentFlag(flags string) string {
+	var kept []string
+	for _, flag := range strings.Fields(flags) {
+		if !strings.EqualFold(flag, `\Recent`) {
+			kept = append(kept, flag)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func hasRecentFlag(flags string) bool {
+	for _, flag := range strings.Fields(flags) {
+		if strings.EqualFold(flag, `\Recent`) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClaimRecentPerUser returns the messages with after < uid <= upto that carry
+// \Recent. With claim it also removes the flag, and returns only the messages
+// whose flag it removed, so two sessions never both get one.
+func ClaimRecentPerUser(db *sql.DB, mailboxID, after, upto int64, claim bool) ([]int64, error) {
+	rows, err := db.Query(`
+		SELECT id, uid, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND uid > ? AND uid <= ? AND LOWER(flags) LIKE '%\recent%'
+	`, mailboxID, after, upto)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		id, uid int64
+		flags   string
+	}
+	var found []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.uid, &r.flags); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if hasRecentFlag(r.flags) {
+			found = append(found, r)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var uids []int64
+	if !claim {
+		for _, r := range found {
+			uids = append(uids, r.uid)
+		}
+		return uids, nil
+	}
+
+	// One commit for the whole batch; on error nothing is claimed.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, r := range found {
+		// mailbox and UID too: a row ID can be reused after an expunge, a UID can't.
+		res, err := tx.Exec(`UPDATE message_mailbox SET flags = ? WHERE id = ? AND mailbox_id = ? AND uid = ? AND flags = ?`,
+			stripRecentFlag(r.flags), r.id, mailboxID, r.uid, r.flags)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue // another session claimed it first
+		}
+		uids = append(uids, r.uid)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return uids, nil
+}
+
 func GetRecentCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
-	var count int
-	err := db.QueryRow(`
-		SELECT COUNT(*) FROM message_mailbox
-		WHERE mailbox_id = ? AND flags LIKE '%\Recent%'
-	`, mailboxID).Scan(&count)
-	return count, err
+	rows, err := db.Query(`
+		SELECT flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\recent%'
+	`, mailboxID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	count := 0
+	for rows.Next() {
+		var rawFlags sql.NullString
+		if err := rows.Scan(&rawFlags); err != nil {
+			return 0, err
+		}
+		if hasRecentFlag(rawFlags.String) {
+			count++
+		}
+	}
+	return count, rows.Err()
 }
 
 func UpdateMessageFlagsPerUser(db *sql.DB, mailboxID, messageID int64, flags string) error {

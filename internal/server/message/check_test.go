@@ -244,10 +244,6 @@ func TestCheckCommand_StateTracking(t *testing.T) {
 	state.SelectedMailboxID = mailboxID
 	state.SelectedFolder = "INBOX"
 
-	// Store initial state
-	initialCount := state.LastMessageCount
-	initialRecent := state.LastRecentCount
-
 	srv.HandleCheck(conn, "TRACK", []string{"TRACK", "CHECK"}, state)
 
 	// After CHECK, state should be updated with current mailbox state
@@ -258,10 +254,9 @@ func TestCheckCommand_StateTracking(t *testing.T) {
 		t.Errorf("Expected CHECK completion, got: %s", response)
 	}
 
-	// State should be updated (values may be same or different depending on DB)
-	// We just verify the command succeeded
-	t.Logf("Initial: count=%d, recent=%d; After: count=%d, recent=%d",
-		initialCount, initialRecent, state.LastMessageCount, state.LastRecentCount)
+	if state.ViewMailboxID != mailboxID {
+		t.Errorf("Expected CHECK to load the view of mailbox %d, got %d", mailboxID, state.ViewMailboxID)
+	}
 }
 
 // TestCheckCommand_TagHandling tests various tag formats
@@ -441,9 +436,9 @@ func TestCheckCommand_RFC3501Compliance(t *testing.T) {
 		state.SelectedMailboxID = mailboxID
 		state.SelectedFolder = "INBOX"
 
-		// Manually set state to inconsistent values
-		state.LastMessageCount = 999
-		state.LastRecentCount = 999
+		// The client believes in messages the (empty) mailbox does not have
+		state.ViewMailboxID = mailboxID
+		state.UIDs = []int64{1, 2, 3}
 
 		srv.HandleCheck(conn, "RFC4", []string{"RFC4", "CHECK"}, state)
 
@@ -454,8 +449,8 @@ func TestCheckCommand_RFC3501Compliance(t *testing.T) {
 
 		// After CHECK, state should be synchronized with database
 		// (actual values depend on database, but they should be updated)
-		if state.LastMessageCount == 999 && state.LastRecentCount == 999 {
-			t.Error("CHECK should update state during housekeeping")
+		if len(state.UIDs) != 0 || strings.Count(response, "EXPUNGE") != 3 {
+			t.Errorf("CHECK should report the missing messages, got view %v and %q", state.UIDs, response)
 		}
 	})
 }
@@ -540,8 +535,8 @@ func TestCheckCommand_ExtraArguments(t *testing.T) {
 	}
 	state.SelectedMailboxID = mailboxID
 	state.SelectedFolder = "INBOX"
-	state.LastMessageCount = 999
-	state.LastRecentCount = 999
+	state.ViewMailboxID = mailboxID
+	state.UIDs = []int64{1, 2, 3}
 
 	srv.HandleCheck(conn, "A1", []string{"A1", "CHECK", "extra"}, state)
 
@@ -553,8 +548,7 @@ func TestCheckCommand_ExtraArguments(t *testing.T) {
 	if lines[0] != "A1 BAD CHECK takes no arguments" {
 		t.Errorf("Expected 'A1 BAD CHECK takes no arguments', got: %q", lines[0])
 	}
-	if state.LastMessageCount != 999 || state.LastRecentCount != 999 {
-		t.Errorf("Expected state to remain untouched on BAD command, got count=%d recent=%d",
-			state.LastMessageCount, state.LastRecentCount)
+	if len(state.UIDs) != 3 {
+		t.Errorf("Expected state to remain untouched on BAD command, got view %v", state.UIDs)
 	}
 }

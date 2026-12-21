@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -147,10 +148,11 @@ func TestPostJSON_ErrorAndSuccess(t *testing.T) {
 func TestHandleSSLConnection_LoadCertFailureClosesConn(t *testing.T) {
 	conn := &sslTrackingConn{}
 
+	dir := t.TempDir()
 	called := false
 	HandleSSLConnection(func(_ net.Conn, _ *models.ClientState) {
 		called = true
-	}, conn)
+	}, conn, filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem"))
 
 	if called {
 		t.Fatal("expected client handler not to be called on cert load failure")
