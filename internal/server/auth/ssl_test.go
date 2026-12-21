@@ -3,6 +3,7 @@ package auth_test
 import (
 	"crypto/tls"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,8 +24,9 @@ func TestHandleSSLConnection_CertLoadFailure(t *testing.T) {
 		handlerCalled = true
 	}
 
-	// Call HandleSSLConnection with default cert paths that don't exist
-	auth.HandleSSLConnection(clientHandler, conn)
+	// Call HandleSSLConnection with cert paths that don't exist
+	certPath, keyPath := missingCert(t)
+	auth.HandleSSLConnection(clientHandler, conn, certPath, keyPath)
 
 	// Connection should be closed due to cert load failure
 	if !conn.closed {
@@ -54,7 +56,8 @@ func TestHandleSSLConnection_HandshakeFailure(t *testing.T) {
 	}
 
 	// Call HandleSSLConnection
-	auth.HandleSSLConnection(clientHandler, conn)
+	certPath, keyPath := missingCert(t)
+	auth.HandleSSLConnection(clientHandler, conn, certPath, keyPath)
 
 	// Should close connection on handshake failure
 	// (This test documents the expected behavior, actual implementation
@@ -74,28 +77,12 @@ func TestHandleSSLConnection_FunctionSignature(t *testing.T) {
 	conn := &mockConn{}
 
 	// This should compile, verifying the signature
-	auth.HandleSSLConnection(handler, conn)
+	certPath, keyPath := missingCert(t)
+	auth.HandleSSLConnection(handler, conn, certPath, keyPath)
 
 	if !conn.closed {
 		t.Log("HandleSSLConnection executed (expected to fail without valid certs)")
 	}
-}
-
-// TestHandleSSLConnection_UsesHardcodedPaths tests that HandleSSLConnection uses hardcoded cert paths
-func TestHandleSSLConnection_UsesHardcodedPaths(t *testing.T) {
-	// HandleSSLConnection uses hardcoded paths:
-	// - /certs/fullchain.pem
-	// - /certs/privkey.pem
-
-	// This is a documentation test to ensure we're aware of the hardcoded paths
-	// In production, these paths should exist and contain valid certs
-
-	expectedCertPath := "/certs/fullchain.pem"
-	expectedKeyPath := "/certs/privkey.pem"
-
-	// Document the expected paths
-	t.Logf("HandleSSLConnection expects cert at: %s", expectedCertPath)
-	t.Logf("HandleSSLConnection expects key at: %s", expectedKeyPath)
 }
 
 // TestHandleSSLConnection_CreatesNewClientState tests that handler receives new ClientState
@@ -110,7 +97,8 @@ func TestHandleSSLConnection_CreatesNewClientState(t *testing.T) {
 
 	conn := &mockConn{}
 
-	auth.HandleSSLConnection(handler, conn)
+	certPath, keyPath := missingCert(t)
+	auth.HandleSSLConnection(handler, conn, certPath, keyPath)
 
 	// Note: In actual implementation with valid certs, receivedState would be non-nil
 	// For this test without certs, we just verify the call structure
@@ -187,4 +175,10 @@ func (m *mockConn) SetReadDeadline(t time.Time) error {
 
 func (m *mockConn) SetWriteDeadline(t time.Time) error {
 	return nil
+}
+
+// missingCert returns certificate paths that don't exist.
+func missingCert(t *testing.T) (string, string) {
+	dir := t.TempDir()
+	return filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")
 }

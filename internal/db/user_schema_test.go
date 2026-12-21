@@ -175,26 +175,39 @@ func TestGetMailboxInfoPerUser(t *testing.T) {
 	}
 }
 
-func TestIncrementUIDNextPerUser(t *testing.T) {
+func TestAddMessageToMailboxPerUserReservesWithInsert(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
+	if err := AddMessageToMailboxPerUser(db, 999, mailboxID, "", time.Now()); err == nil {
+		t.Fatal("adding a message that does not exist should fail")
+	}
+	if _, uidNext, _ := GetMailboxInfoPerUser(db, mailboxID); uidNext != 1 {
+		t.Errorf("uid_next = %d after a failed add, want 1", uidNext)
+	}
+}
+
+func TestReserveUIDsPerUser(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()
 
 	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
 
-	uid1, err := IncrementUIDNextPerUser(db, mailboxID)
-	if err != nil {
-		t.Fatalf("First IncrementUIDNextPerUser failed: %v", err)
+	for _, tc := range []struct {
+		n         int
+		wantFirst int64
+	}{{1, 1}, {1, 2}, {3, 3}} {
+		first, err := ReserveUIDsPerUser(db, mailboxID, tc.n)
+		if err != nil {
+			t.Fatalf("ReserveUIDsPerUser(%d) failed: %v", tc.n, err)
+		}
+		if first != tc.wantFirst {
+			t.Errorf("ReserveUIDsPerUser(%d) = %d, want %d", tc.n, first, tc.wantFirst)
+		}
 	}
-	if uid1 != 1 {
-		t.Errorf("Expected UID 1, got %d", uid1)
-	}
-
-	uid2, err := IncrementUIDNextPerUser(db, mailboxID)
-	if err != nil {
-		t.Fatalf("Second IncrementUIDNextPerUser failed: %v", err)
-	}
-	if uid2 != 2 {
-		t.Errorf("Expected UID 2, got %d", uid2)
+	if _, uidNext, _ := GetMailboxInfoPerUser(db, mailboxID); uidNext != 6 {
+		t.Errorf("uid_next = %d after reserving 1, 1 and 3 UIDs, want 6", uidNext)
 	}
 }
 
@@ -477,6 +490,104 @@ func TestGetRecentCountPerUser(t *testing.T) {
 
 	if count != 2 {
 		t.Errorf("Expected recent count 2, got %d", count)
+	}
+}
+
+func TestGetRecentCountPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
+
+	cases := []struct {
+		subject string
+		flags   string
+	}{
+		{"Canonical", `\Recent`},
+		{"Lowercase", `\Seen \recent`},
+		{"Uppercase", `\RECENT \Flagged`},
+		{"MixedCase", `\Answered \ReCeNt \Seen`},
+		{"PrefixKeyword", `\RecentCustom`},
+		{"SuffixKeyword", `$Not\Recent`},
+		{"Unrelated", `\Seen`},
+	}
+
+	for _, tc := range cases {
+		msgID, err := CreateMessage(db, tc.subject, "", "", time.Now(), 100)
+		if err != nil {
+			t.Fatalf("CreateMessage(%s) failed: %v", tc.subject, err)
+		}
+		if err := AddMessageToMailboxPerUser(db, msgID, mailboxID, tc.flags, time.Now()); err != nil {
+			t.Fatalf("AddMessageToMailboxPerUser(%s) failed: %v", tc.subject, err)
+		}
+	}
+
+	count, err := GetRecentCountPerUser(db, mailboxID)
+	if err != nil {
+		t.Fatalf("GetRecentCountPerUser failed: %v", err)
+	}
+	if count != 4 {
+		t.Errorf("Expected recent count 4, got %d", count)
+	}
+}
+
+func TestClaimRecentPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
+
+	type msgCase struct {
+		subject  string
+		initial  string
+		expected string
+		id       int64
+	}
+	cases := []msgCase{
+		{subject: "OnlyLower", initial: `\recent`, expected: ``},
+		{subject: "UpperWithSeen", initial: `\Seen \RECENT \Flagged`, expected: `\Seen \Flagged`},
+		{subject: "MixedWithCustom", initial: `\RecentCustom \ReCeNt`, expected: `\RecentCustom`},
+		{subject: "CustomOnly", initial: `\Seen \RecentCustom $Not\Recent`, expected: `\Seen \RecentCustom $Not\Recent`},
+	}
+
+	for i := range cases {
+		msgID, err := CreateMessage(db, cases[i].subject, "", "", time.Now(), 100)
+		if err != nil {
+			t.Fatalf("CreateMessage(%s) failed: %v", cases[i].subject, err)
+		}
+		if err := AddMessageToMailboxPerUser(db, msgID, mailboxID, cases[i].initial, time.Now()); err != nil {
+			t.Fatalf("AddMessageToMailboxPerUser(%s) failed: %v", cases[i].subject, err)
+		}
+		cases[i].id = msgID
+	}
+
+	claimed, err := ClaimRecentPerUser(db, mailboxID, 0, 100, true)
+	if err != nil {
+		t.Fatalf("ClaimRecentPerUser failed: %v", err)
+	}
+	if len(claimed) != 3 {
+		t.Errorf("Expected 3 claimed messages, got %v", claimed)
+	}
+	if again, _ := ClaimRecentPerUser(db, mailboxID, 0, 100, true); len(again) != 0 {
+		t.Errorf("A second claim should get nothing, got %v", again)
+	}
+
+	for _, tc := range cases {
+		got, err := GetMessageFlagsPerUser(db, mailboxID, tc.id)
+		if err != nil {
+			t.Fatalf("GetMessageFlagsPerUser(%s) failed: %v", tc.subject, err)
+		}
+		if got != tc.expected {
+			t.Errorf("%s: got flags %q, want %q", tc.subject, got, tc.expected)
+		}
+	}
+
+	remaining, err := GetRecentCountPerUser(db, mailboxID)
+	if err != nil {
+		t.Fatalf("GetRecentCountPerUser failed: %v", err)
+	}
+	if remaining != 0 {
+		t.Errorf("Expected 0 remaining recent messages, got %d", remaining)
 	}
 }
 

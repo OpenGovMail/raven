@@ -7,6 +7,7 @@ import (
 
 	"raven/internal/models"
 	"raven/internal/server"
+	"raven/internal/server/message"
 )
 
 // TestAppendCommand_Basic tests basic APPEND functionality
@@ -526,4 +527,58 @@ func TestAppendCommand_LiteralPlus(t *testing.T) {
 	if !strings.Contains(response, "APPENDUID") {
 		t.Errorf("Expected APPENDUID in response, got: %s", response)
 	}
+}
+
+func TestAppendCommand_SetsRecentFlag(t *testing.T) {
+	rawMessage := "From: sender@example.com\r\nSubject: Recent APPEND\r\n\r\nBody\r\n"
+
+	t.Run("HandleAppend", func(t *testing.T) {
+		srv := server.SetupTestServerSimple(t)
+		conn := server.NewMockConn()
+		state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+		appendCmd := fmt.Sprintf("A021 APPEND INBOX (\\Seen \\recent) {%d}", len(rawMessage))
+		conn.AddReadData(rawMessage)
+
+		srv.HandleAppend(conn, "A021", strings.Fields(appendCmd), appendCmd, state)
+
+		response := conn.GetWrittenData()
+		if !strings.Contains(response, "A021 OK") {
+			t.Fatalf("Expected OK response, got: %s", response)
+		}
+
+		userDB := server.GetUserDB(t, srv, state.Email)
+		var flags string
+		if err := userDB.QueryRow(`SELECT flags FROM message_mailbox`).Scan(&flags); err != nil {
+			t.Fatalf("Failed to query appended flags: %v", err)
+		}
+		if flags != `\Seen \Recent` {
+			t.Errorf("Expected stored flags %q, got %q", `\Seen \Recent`, flags)
+		}
+	})
+
+	t.Run("HandleAppendWithReader", func(t *testing.T) {
+		srv := server.SetupTestServerSimple(t)
+		conn := server.NewMockConn()
+		state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+		appendCmd := fmt.Sprintf("A022 APPEND INBOX (\\Seen \\recent) {%d}", len(rawMessage))
+		reader := strings.NewReader(rawMessage + "\r\n")
+
+		message.HandleAppendWithReader(srv.GetServer(), reader, conn, "A022", strings.Fields(appendCmd), appendCmd, state)
+
+		response := conn.GetWrittenData()
+		if !strings.Contains(response, "A022 OK") {
+			t.Fatalf("Expected OK response, got: %s", response)
+		}
+
+		userDB := server.GetUserDB(t, srv, state.Email)
+		var flags string
+		if err := userDB.QueryRow(`SELECT flags FROM message_mailbox`).Scan(&flags); err != nil {
+			t.Fatalf("Failed to query appended flags: %v", err)
+		}
+		if flags != `\Seen \Recent` {
+			t.Errorf("Expected stored flags %q, got %q", `\Seen \Recent`, flags)
+		}
+	})
 }

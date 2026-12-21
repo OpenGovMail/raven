@@ -12,8 +12,14 @@ type ClientState struct {
 	UserID            int64  // Deprecated: kept for backward-compatible tests
 	DomainID          int64  // Deprecated: kept for backward-compatible tests
 	// Mailbox state tracking for NOOP and other commands
-	LastMessageCount int   // Last known message count in selected folder
-	LastRecentCount  int   // Last known recent (unseen) message count
-	UIDValidity      int64 // UID validity for selected mailbox
-	UIDNext          int64 // Next UID for selected mailbox
+	UIDValidity int64 // UID validity for selected mailbox
+	UIDNext     int64 // Next UID for selected mailbox
+
+	// The client's view of the selected mailbox: sequence number n is UIDs[n-1].
+	// It only changes when the client is told, via EXISTS or EXPUNGE.
+	UIDs          []int64
+	ViewFlags     map[int64]string // last flags the client was told, by UID
+	ViewMailboxID int64            // mailbox UIDs belongs to; 0 means not loaded
+	Recent        map[int64]bool   // UIDs that are \Recent in this session
+	ReadOnly      bool             // selected with EXAMINE
 }

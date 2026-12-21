@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Check Go module files are tidy
+        run: go mod tidy -diff
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:

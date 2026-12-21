@@ -210,8 +210,8 @@ func TestSelectCommand_StateTracking(t *testing.T) {
 	srv.HandleSelect(conn, "A008", []string{"A008", "SELECT", "INBOX"}, state)
 
 	// Verify state tracking fields are set
-	if state.LastMessageCount != 2 {
-		t.Errorf("Expected LastMessageCount to be 2, got: %d", state.LastMessageCount)
+	if len(state.UIDs) != 2 {
+		t.Errorf("Expected 2 messages in view, got: %v", state.UIDs)
 	}
 	if state.UIDValidity == 0 {
 		t.Error("UIDValidity should be set")
@@ -224,6 +224,187 @@ func TestSelectCommand_StateTracking(t *testing.T) {
 // ============================================================================
 // EXAMINE Command Tests
 // ============================================================================
+
+func TestSelectCommand_ClearsRecentAfterReporting(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	messageID := server.InsertTestMail(t, database, "testuser", "Recent", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", messageID, `\Recent`)
+
+	state := &models.ClientState{
+		Authenticated: true,
+		UserID:        userID,
+		Username:      "testuser",
+	}
+
+	srv.HandleSelect(conn, "A012", []string{"A012", "SELECT", "INBOX"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected 1 RECENT, got: %s", response)
+	}
+
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, messageID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to query flags: %v", err)
+	}
+	if strings.Contains(flags, `\Recent`) {
+		t.Errorf("Expected recent flag cleared after SELECT, got %q", flags)
+	}
+}
+
+func TestExamineCommand_LeavesRecentIntact(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	messageID := server.InsertTestMail(t, database, "testuser", "Recent", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", messageID, `\Recent`)
+
+	state := &models.ClientState{
+		Authenticated: true,
+		UserID:        userID,
+		Username:      "testuser",
+	}
+
+	srv.HandleExamine(conn, "A013", []string{"A013", "EXAMINE", "INBOX"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected 1 RECENT, got: %s", response)
+	}
+
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, messageID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to query flags: %v", err)
+	}
+	if !strings.Contains(flags, `\Recent`) {
+		t.Errorf("Expected recent flag to remain after EXAMINE, got %q", flags)
+	}
+}
+
+type writeHookConn struct {
+	*server.MockConn
+	onWrite func(data string)
+}
+
+func (c *writeHookConn) Write(b []byte) (int, error) {
+	n, err := c.MockConn.Write(b)
+	if c.onWrite != nil {
+		c.onWrite(string(b))
+	}
+	return n, err
+}
+
+func TestSelectCommand_DoesNotClearConcurrentArrivalDuringResponseWrite(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	firstMsgID := server.InsertTestMail(t, database, "testuser", "Initial", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", firstMsgID, `\Recent`)
+
+	var secondMsgID int64
+	delivered := false
+	baseConn := server.NewMockConn()
+	conn := &writeHookConn{
+		MockConn: baseConn,
+		onWrite: func(data string) {
+			if !delivered && strings.Contains(data, "RECENT") {
+				delivered = true
+				secondMsgID = server.InsertTestMail(t, database, "testuser", "Concurrent", "sender@test.com", "testuser@localhost", "INBOX")
+				server.UpdateMessageFlags(t, database, "testuser", secondMsgID, `\Recent`)
+			}
+		},
+	}
+
+	state := &models.ClientState{
+		Authenticated: true,
+		UserID:        userID,
+		Username:      "testuser",
+	}
+
+	srv.HandleSelect(conn, "A014", []string{"A014", "SELECT", "INBOX"}, state)
+
+	response := baseConn.GetWrittenData()
+	if !strings.Contains(response, "* 1 EXISTS") {
+		t.Errorf("Expected 1 EXISTS, got: %s", response)
+	}
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected 1 RECENT, got: %s", response)
+	}
+	if !delivered {
+		t.Fatalf("Expected write hook to deliver concurrent message")
+	}
+
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	var firstFlags, secondFlags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, firstMsgID).Scan(&firstFlags); err != nil {
+		t.Fatalf("Failed to query first message flags: %v", err)
+	}
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, secondMsgID).Scan(&secondFlags); err != nil {
+		t.Fatalf("Failed to query second message flags: %v", err)
+	}
+	if strings.Contains(strings.ToLower(firstFlags), `\recent`) {
+		t.Errorf("Expected first message \\Recent to be cleared, got %q", firstFlags)
+	}
+	if secondFlags != `\Recent` {
+		t.Errorf("Expected concurrent arrival to keep \\Recent, got %q", secondFlags)
+	}
+}
+
+func TestSelectCommand_ClearsMixedCaseRecentFlags(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	msgLower := server.InsertTestMail(t, database, "testuser", "Lower", "sender@test.com", "testuser@localhost", "INBOX")
+	msgUpper := server.InsertTestMail(t, database, "testuser", "Upper", "sender@test.com", "testuser@localhost", "INBOX")
+	server.UpdateMessageFlags(t, database, "testuser", msgLower, `\Seen \recent`)
+	server.UpdateMessageFlags(t, database, "testuser", msgUpper, `\RECENT \RecentCustom`)
+
+	state := &models.ClientState{
+		Authenticated: true,
+		UserID:        userID,
+		Username:      "testuser",
+	}
+
+	srv.HandleSelect(conn, "A015", []string{"A015", "SELECT", "INBOX"}, state)
+
+	response := conn.GetWrittenData()
+	if !strings.Contains(response, "* 2 RECENT") {
+		t.Errorf("Expected 2 RECENT for mixed-case flags, got: %s", response)
+	}
+
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	var lowerFlags, upperFlags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, msgLower).Scan(&lowerFlags); err != nil {
+		t.Fatalf("Failed to query msgLower flags: %v", err)
+	}
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ?`, msgUpper).Scan(&upperFlags); err != nil {
+		t.Fatalf("Failed to query msgUpper flags: %v", err)
+	}
+	if lowerFlags != `\Seen` {
+		t.Errorf("Expected msgLower flags %q, got %q", `\Seen`, lowerFlags)
+	}
+	if upperFlags != `\RecentCustom` {
+		t.Errorf("Expected msgUpper flags %q, got %q", `\RecentCustom`, upperFlags)
+	}
+
+	// Subsequent SELECT should report 0 RECENT.
+	conn2 := server.NewMockConn()
+	srv.HandleSelect(conn2, "A016", []string{"A016", "SELECT", "INBOX"}, state)
+	if !strings.Contains(conn2.GetWrittenData(), "* 0 RECENT") {
+		t.Errorf("Expected 0 RECENT on second SELECT, got: %s", conn2.GetWrittenData())
+	}
+}
 
 func TestExamineCommand_Success(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)
@@ -350,8 +531,8 @@ func TestCloseCommand_Success(t *testing.T) {
 		Username:          "testuser",
 		SelectedMailboxID: mailboxID,
 		SelectedFolder:    "INBOX",
-		LastMessageCount:  1,
-		LastRecentCount:   1,
+		ViewMailboxID:     mailboxID,
+		UIDs:              []int64{1},
 		UIDValidity:       123,
 		UIDNext:           456,
 	}
@@ -370,11 +551,8 @@ func TestCloseCommand_Success(t *testing.T) {
 	if state.SelectedFolder != "" {
 		t.Error("SelectedFolder should be empty after CLOSE")
 	}
-	if state.LastMessageCount != 0 {
-		t.Error("LastMessageCount should be 0 after CLOSE")
-	}
-	if state.LastRecentCount != 0 {
-		t.Error("LastRecentCount should be 0 after CLOSE")
+	if state.UIDs != nil || state.ViewMailboxID != 0 {
+		t.Error("View should be cleared after CLOSE")
 	}
 	if state.UIDValidity != 0 {
 		t.Error("UIDValidity should be 0 after CLOSE")
@@ -471,8 +649,8 @@ func TestUnselectCommand_Success(t *testing.T) {
 		Username:          "testuser",
 		SelectedMailboxID: mailboxID,
 		SelectedFolder:    "INBOX",
-		LastMessageCount:  1,
-		LastRecentCount:   1,
+		ViewMailboxID:     mailboxID,
+		UIDs:              []int64{1},
 		UIDValidity:       123,
 		UIDNext:           456,
 	}
@@ -491,11 +669,8 @@ func TestUnselectCommand_Success(t *testing.T) {
 	if state.SelectedFolder != "" {
 		t.Error("SelectedFolder should be empty after UNSELECT")
 	}
-	if state.LastMessageCount != 0 {
-		t.Error("LastMessageCount should be 0 after UNSELECT")
-	}
-	if state.LastRecentCount != 0 {
-		t.Error("LastRecentCount should be 0 after UNSELECT")
+	if state.UIDs != nil || state.ViewMailboxID != 0 {
+		t.Error("View should be cleared after UNSELECT")
 	}
 	if state.UIDValidity != 0 {
 		t.Error("UIDValidity should be 0 after UNSELECT")
@@ -550,8 +725,8 @@ func TestUnselectCommand_ExtraArguments(t *testing.T) {
 		Username:          "testuser",
 		SelectedMailboxID: mailboxID,
 		SelectedFolder:    "INBOX",
-		LastMessageCount:  1,
-		LastRecentCount:   1,
+		ViewMailboxID:     mailboxID,
+		UIDs:              []int64{1},
 		UIDValidity:       123,
 		UIDNext:           456,
 	}
@@ -568,7 +743,7 @@ func TestUnselectCommand_ExtraArguments(t *testing.T) {
 	if state.SelectedFolder != "INBOX" {
 		t.Errorf("Expected SelectedFolder to remain INBOX, got: %s", state.SelectedFolder)
 	}
-	if state.LastMessageCount != 1 || state.LastRecentCount != 1 || state.UIDValidity != 123 || state.UIDNext != 456 {
+	if len(state.UIDs) != 1 || state.UIDValidity != 123 || state.UIDNext != 456 {
 		t.Error("Expected mailbox tracking state to remain unchanged after BAD UNSELECT")
 	}
 }

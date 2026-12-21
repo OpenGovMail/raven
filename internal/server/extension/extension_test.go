@@ -64,8 +64,6 @@ func TestNoopCommand_RejectsArgumentsWithSelectedMailbox(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 
 	conn := server.NewMockConn()
 	srv.HandleNoop(conn, "N005", []string{"N005", "NOOP", "extra"}, state)
@@ -74,11 +72,8 @@ func TestNoopCommand_RejectsArgumentsWithSelectedMailbox(t *testing.T) {
 	if response != "N005 BAD NOOP takes no arguments\r\n" {
 		t.Errorf("Expected only the exact BAD reply, got: %q", response)
 	}
-	if state.LastMessageCount != 0 {
-		t.Errorf("NOOP with arguments must not poll the mailbox, LastMessageCount changed to %d", state.LastMessageCount)
-	}
-	if state.LastRecentCount != 0 {
-		t.Errorf("NOOP with arguments must not poll the mailbox, LastRecentCount changed to %d", state.LastRecentCount)
+	if state.UIDs != nil {
+		t.Errorf("NOOP with arguments must not poll the mailbox, view changed to %v", state.UIDs)
 	}
 }
 
@@ -118,8 +113,6 @@ func TestNoopCommand_WithSelectedFolder(t *testing.T) {
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 
 	srv.HandleNoop(conn, "N003", []string{"N003", "NOOP"}, state)
 
@@ -250,8 +243,6 @@ func TestNoopCommand_StateTracking(t *testing.T) {
 	// Setup with selected mailbox
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
 
 	srv.HandleNoop(conn, "TRACK", []string{"TRACK", "NOOP"}, state)
 
@@ -267,17 +258,20 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	conn := server.NewMockConn()
 	state := server.SetupAuthenticatedState(t, srv, "testuser")
 
-	// Insert test messages into INBOX
+	// Insert test messages into INBOX: 2 messages the client has not seen (EXISTS delta = 2),
+	// but only 1 message carries \Recent (stored recent count = 1).
 	dbMgr := srv.GetDBManager().(*db.DBManager)
 	server.InsertTestMail(t, dbMgr, "testuser", "Test 1", "sender@test.com", "testuser@localhost", "INBOX")
-	server.InsertTestMail(t, dbMgr, "testuser", "Test 2", "sender@test.com", "testuser@localhost", "INBOX")
+	newID1 := server.InsertTestMail(t, dbMgr, "testuser", "Test 2", "sender@test.com", "testuser@localhost", "INBOX")
 	server.InsertTestMail(t, dbMgr, "testuser", "Test 3", "sender@test.com", "testuser@localhost", "INBOX")
+
+	server.UpdateMessageFlags(t, dbMgr, "testuser", newID1, `\Recent`)
 
 	// Setup state with lower message count
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 1 // Simulate that client knows about 1 message
-	state.LastRecentCount = 0
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{1} // Simulate that client knows about 1 message
 
 	srv.HandleNoop(conn, "NEW", []string{"NEW", "NOOP"}, state)
 
@@ -288,9 +282,12 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 		t.Errorf("Expected EXISTS response for new messages, got: %s", response)
 	}
 
-	// Should report new RECENT messages
-	if !strings.Contains(response, "* 2 RECENT") {
-		t.Errorf("Expected RECENT response for new messages, got: %s", response)
+	// Should report the stored recent count (1), not the EXISTS delta (2)
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected * 1 RECENT response for stored recent count, got: %s", response)
+	}
+	if strings.Contains(response, "* 2 RECENT") {
+		t.Errorf("Should not report EXISTS delta as RECENT count, got: %s", response)
 	}
 
 	// Should complete OK
@@ -299,8 +296,8 @@ func TestNoopCommand_NewMessages(t *testing.T) {
 	}
 
 	// State should be updated
-	if state.LastMessageCount != 3 {
-		t.Errorf("Expected LastMessageCount=3, got %d", state.LastMessageCount)
+	if len(state.UIDs) != 3 {
+		t.Errorf("Expected 3 messages in view, got %v", state.UIDs)
 	}
 }
 
@@ -317,8 +314,8 @@ func TestNoopCommand_ExpungedMessages(t *testing.T) {
 	// Setup state with higher message count (simulate messages were deleted)
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 5 // Client thinks there are 5 messages
-	state.LastRecentCount = 0
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{1, 2, 3, 4, 5} // Client thinks there are 5 messages
 
 	srv.HandleNoop(conn, "EXP", []string{"EXP", "NOOP"}, state)
 
@@ -335,8 +332,8 @@ func TestNoopCommand_ExpungedMessages(t *testing.T) {
 	}
 
 	// State should be updated to current count
-	if state.LastMessageCount != 1 {
-		t.Errorf("Expected LastMessageCount=1, got %d", state.LastMessageCount)
+	if len(state.UIDs) != 1 {
+		t.Errorf("Expected 1 message in view, got %v", state.UIDs)
 	}
 }
 
@@ -354,8 +351,8 @@ func TestNoopCommand_FlagChanges(t *testing.T) {
 	// Setup state with same count but different recent count
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 2 // Same as current
-	state.LastRecentCount = 0  // Different from current (unseen count)
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{1, 2} // Same as current
 
 	srv.HandleNoop(conn, "FLAG", []string{"FLAG", "NOOP"}, state)
 
@@ -388,8 +385,8 @@ func TestNoopCommand_WithMessages(t *testing.T) {
 	// Setup state
 	state.SelectedFolder = "INBOX"
 	state.SelectedMailboxID = 1
-	state.LastMessageCount = 0
-	state.LastRecentCount = 0
+	state.ViewMailboxID = 1
+	state.UIDs = []int64{} // Client has seen an empty mailbox
 
 	conn := server.NewMockConn()
 	srv.HandleNoop(conn, "MSG", []string{"MSG", "NOOP"}, state)
@@ -613,6 +610,49 @@ func TestIdleCommand_WithNewMessages(t *testing.T) {
 
 	// Should terminate
 	if !strings.Contains(response, "IDLE1 OK IDLE terminated") {
+		t.Errorf("Expected termination, got: %s", response)
+	}
+}
+
+// TestIdleCommand_ReportsStoredRecentCount verifies IDLE reports the stored \Recent count rather than the EXISTS delta
+func TestIdleCommand_ReportsStoredRecentCount(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+	dbMgr := srv.GetDBManager().(*db.DBManager)
+
+	// Insert initial message (no \Recent)
+	server.InsertTestMail(t, dbMgr, "testuser", "Initial", "sender@test.com", "testuser@localhost", "INBOX")
+
+	state.SelectedMailboxID = 1
+	state.SelectedFolder = "INBOX"
+
+	// Insert 2 new messages while IDLE is active (EXISTS delta = 2),
+	// with only 1 carrying \Recent (stored recent count = 1).
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		newID1 := server.InsertTestMail(t, dbMgr, "testuser", "New 1", "sender@test.com", "testuser@localhost", "INBOX")
+		server.UpdateMessageFlags(t, dbMgr, "testuser", newID1, `\Recent`)
+		server.InsertTestMail(t, dbMgr, "testuser", "New 2", "sender@test.com", "testuser@localhost", "INBOX")
+		time.Sleep(700 * time.Millisecond)
+		conn.AddReadData("DONE\r\n")
+	}()
+
+	srv.HandleIdle(conn, "IDLE_RECENT", []string{"IDLE_RECENT", "IDLE"}, state)
+
+	response := conn.GetWrittenData()
+
+	if !strings.Contains(response, "* 3 EXISTS") {
+		t.Errorf("Expected * 3 EXISTS, got: %s", response)
+	}
+	if !strings.Contains(response, "* 1 RECENT") {
+		t.Errorf("Expected * 1 RECENT for stored recent count, got: %s", response)
+	}
+	if strings.Contains(response, "* 2 RECENT") {
+		t.Errorf("Should not report EXISTS delta as RECENT count, got: %s", response)
+	}
+	if !strings.Contains(response, "IDLE_RECENT OK IDLE terminated") {
 		t.Errorf("Expected termination, got: %s", response)
 	}
 }
@@ -872,5 +912,32 @@ func TestNamespaceCommand_ExtraArguments(t *testing.T) {
 	}
 	if strings.Contains(response, "* NAMESPACE") {
 		t.Errorf("Expected no untagged * NAMESPACE response on BAD command, got: %s", response)
+	}
+}
+
+// IDLE used to keep polling forever after the client went away.
+func TestIdleEndsWhenClientDisconnects(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+	server.InsertTestMail(t, srv.GetDBManager().(*db.DBManager), "testuser", "m", "a@x.y", "testuser@localhost", "INBOX")
+	state.SelectedMailboxID = 1
+
+	done := make(chan struct{})
+	go func() {
+		srv.HandleIdle(conn, "I", []string{"I", "IDLE"}, state)
+		close(done)
+	}()
+	time.Sleep(700 * time.Millisecond) // a few polls with no data must not end IDLE
+	select {
+	case <-done:
+		t.Fatal("IDLE ended while the client was still connected")
+	default:
+	}
+	_ = conn.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("IDLE kept running after the client disconnected")
 	}
 }

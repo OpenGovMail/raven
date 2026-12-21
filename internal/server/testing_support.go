@@ -90,6 +90,7 @@ type MockConn struct {
 	writeBuffer []byte
 	readPos     int
 	closed      bool
+	deadline    bool       // a read deadline is set: no data means a timeout, as on a real conn
 	mu          sync.Mutex // Protects concurrent access to readBuffer and writeBuffer
 }
 
@@ -105,6 +106,9 @@ func (m *MockConn) Read(b []byte) (int, error) {
 	defer m.mu.Unlock()
 
 	if m.readPos >= len(m.readBuffer) {
+		if m.deadline && !m.closed {
+			return 0, os.ErrDeadlineExceeded
+		}
 		return 0, net.ErrClosed
 	}
 	n := copy(b, m.readBuffer[m.readPos:])
@@ -128,10 +132,15 @@ func (m *MockConn) Close() error {
 	return nil
 }
 
-func (m *MockConn) LocalAddr() net.Addr                { return nil }
-func (m *MockConn) RemoteAddr() net.Addr               { return nil }
-func (m *MockConn) SetDeadline(t time.Time) error      { return nil }
-func (m *MockConn) SetReadDeadline(t time.Time) error  { return nil }
+func (m *MockConn) LocalAddr() net.Addr           { return nil }
+func (m *MockConn) RemoteAddr() net.Addr          { return nil }
+func (m *MockConn) SetDeadline(t time.Time) error { return m.SetReadDeadline(t) }
+func (m *MockConn) SetReadDeadline(t time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deadline = !t.IsZero()
+	return nil
+}
 func (m *MockConn) SetWriteDeadline(t time.Time) error { return nil }
 
 func (m *MockConn) GetWrittenData() string {
