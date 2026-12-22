@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -10,6 +11,21 @@ import (
 	"raven/internal/db"
 	"raven/internal/delivery/parser"
 )
+
+// permanentError marks a delivery error that every retry would hit again,
+// such as an invalid recipient or a message that can't be parsed.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string { return e.err.Error() }
+func (e permanentError) Unwrap() error { return e.err }
+
+// IsPermanent reports whether a delivery error will fail again on every
+// retry. Other errors, such as a locked database or a failed S3 write, are
+// temporary: the message may be delivered if it's tried again later.
+func IsPermanent(err error) bool {
+	var p permanentError
+	return errors.As(err, &p)
+}
 
 func isValidRecipient(recipient string) bool {
 	recipient = strings.TrimSpace(recipient)
@@ -86,7 +102,7 @@ func NewStorageWithS3(dbManager *db.DBManager, s3Storage *blobstorage.S3BlobStor
 // DeliverMessage stores a message for a recipient
 func (s *Storage) DeliverMessage(recipient string, msg *parser.Message, folder string) error {
 	if !isValidRecipient(recipient) {
-		return fmt.Errorf("invalid recipient: %q", recipient)
+		return permanentError{fmt.Errorf("invalid recipient: %q", recipient)}
 	}
 
 	// Determine target folder based on spam detection
@@ -122,7 +138,7 @@ func (s *Storage) DeliverMessage(recipient string, msg *parser.Message, folder s
 	// Parse the message into MIME structure
 	parsed, err := parser.ParseMIMEMessage(msg.RawMessage)
 	if err != nil {
-		return fmt.Errorf("failed to parse message: %w", err)
+		return permanentError{fmt.Errorf("failed to parse message: %w", err)}
 	}
 
 	// Store the message in the target database (user or role mailbox) with S3 support and shared blob deduplication
