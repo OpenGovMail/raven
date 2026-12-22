@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -835,5 +837,47 @@ func TestDeliverMessage_SetsRecentFlag(t *testing.T) {
 	}
 	if flags != `\Recent` {
 		t.Errorf("expected delivered message flags to be %q, got %q", `\Recent`, flags)
+	}
+}
+
+// Postfix delivers to one recipient over several LMTP connections at once, so
+// the first deliveries to a new mailbox race to create it (raven#356).
+func TestDeliverMessage_ConcurrentToNewFolder(t *testing.T) {
+	mgr := setupTestDBManager(t)
+	stor := NewStorage(mgr)
+	const recipient = "race@example.com"
+	const deliveries = 16
+
+	for round := 0; round < 5; round++ {
+		folder := fmt.Sprintf("Folder%d", round)
+		start := make(chan struct{})
+		errs := make(chan error, deliveries)
+		var wg sync.WaitGroup
+		for i := 0; i < deliveries; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				msg := buildParserMessage("sender@example.com", []string{recipient},
+					fmt.Sprintf("Message %d", i), "Body")
+				<-start
+				errs <- stor.DeliverMessage(recipient, msg, folder)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("%s: DeliverMessage failed: %v", folder, err)
+			}
+		}
+
+		count, err := stor.GetMessageCountInFolder(recipient, folder)
+		if err != nil {
+			t.Fatalf("GetMessageCountInFolder failed: %v", err)
+		}
+		if count != deliveries {
+			t.Fatalf("%s: expected %d messages, got %d", folder, deliveries, count)
+		}
 	}
 }
