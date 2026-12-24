@@ -890,6 +890,43 @@ func TestCloseCommand_DatabaseError(t *testing.T) {
 	}
 }
 
+func TestCloseCommand_DeletedWholeFlag(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	msg1ID := server.InsertTestMail(t, database, "testuser", "Custom Flag", "sender@test.com", "testuser@localhost", "INBOX")
+	msg2ID := server.InsertTestMail(t, database, "testuser", "Lowercase Deleted", "sender@test.com", "testuser@localhost", "INBOX")
+
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	userDB := server.GetUserDB(t, srv, "testuser@localhost")
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\DeletedCustom $Not\Deleted' WHERE mailbox_id = ? AND message_id = ?`, mailboxID, msg1ID); err != nil {
+		t.Fatalf("Failed to set custom flags: %v", err)
+	}
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\deleted' WHERE mailbox_id = ? AND message_id = ?`, mailboxID, msg2ID); err != nil {
+		t.Fatalf("Failed to set deleted flag: %v", err)
+	}
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+		SelectedFolder:    "INBOX",
+	}
+
+	srv.HandleClose(conn, "C1", []string{"C1", "CLOSE"}, state)
+
+	var remaining int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox WHERE mailbox_id = ?`, mailboxID).Scan(&remaining); err != nil {
+		t.Fatalf("Failed to count remaining messages: %v", err)
+	}
+	if remaining != 1 {
+		t.Errorf("Expected custom-flag message preserved and \\deleted expunged (1 remaining), got %d", remaining)
+	}
+}
+
 func TestSelectCommand_FirstUnseen(t *testing.T) {
 	type msgSpec struct {
 		uid   int64

@@ -1063,3 +1063,89 @@ func TestUIDFetch_BodySectionOrdering(t *testing.T) {
 		t.Errorf("names batched before literals (old bug), got: %s", response)
 	}
 }
+
+func TestUIDStore_CaseInsensitiveKeywordRemoveAndAdd(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+	userID := server.CreateTestUser(t, database, "uiduser")
+	msgID := server.InsertTestMail(t, database, "uiduser", "Message 1", "sender@test.com", "uiduser@localhost", "INBOX")
+
+	inboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	userDB := server.GetUserDBByID(t, database, userID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '$Important' WHERE message_id = ? AND mailbox_id = ?`, msgID, inboxID); err != nil {
+		t.Fatalf("Failed to set flags: %v", err)
+	}
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "uiduser",
+		SelectedMailboxID: inboxID,
+	}
+
+	conn := server.NewMockConn()
+	srv.HandleUID(conn, "U1", []string{"U1", "UID", "SEARCH", "KEYWORD", "$important"}, state)
+	if got := conn.GetWrittenData(); !strings.Contains(got, "* SEARCH 1\r\n") {
+		t.Fatalf("UID SEARCH KEYWORD $important: expected * SEARCH 1, got %q", got)
+	}
+
+	conn.ClearWriteBuffer()
+	srv.HandleUID(conn, "U2", []string{"U2", "UID", "STORE", "1", "+FLAGS", "($important)"}, state)
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, inboxID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to read flags: %v", err)
+	}
+	if flags != "$Important" {
+		t.Errorf("UID STORE +FLAGS ($important) duplicated keyword: got %q", flags)
+	}
+
+	conn.ClearWriteBuffer()
+	srv.HandleUID(conn, "U3", []string{"U3", "UID", "STORE", "1", "-FLAGS", "($important)"}, state)
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, inboxID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to read flags: %v", err)
+	}
+	if flags != "" {
+		t.Errorf("UID STORE -FLAGS ($important) left flags behind: got %q", flags)
+	}
+
+	conn.ClearWriteBuffer()
+	srv.HandleUID(conn, "U4", []string{"U4", "UID", "SEARCH", "KEYWORD", "$important"}, state)
+	if got := conn.GetWrittenData(); !strings.Contains(got, "* SEARCH\r\n") {
+		t.Errorf("UID SEARCH KEYWORD $important after removal: expected empty search, got %q", got)
+	}
+}
+
+func TestUIDExpunge_DeletedWholeFlag(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+	userID := server.CreateTestUser(t, database, "uiduser")
+	msg1ID := server.InsertTestMail(t, database, "uiduser", "Msg 1", "sender@test.com", "uiduser@localhost", "INBOX")
+	msg2ID := server.InsertTestMail(t, database, "uiduser", "Msg 2", "sender@test.com", "uiduser@localhost", "INBOX")
+
+	inboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	userDB := server.GetUserDBByID(t, database, userID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\DeletedCustom $Not\Deleted' WHERE message_id = ? AND mailbox_id = ?`, msg1ID, inboxID); err != nil {
+		t.Fatalf("Failed to set custom flags: %v", err)
+	}
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '\deleted' WHERE message_id = ? AND mailbox_id = ?`, msg2ID, inboxID); err != nil {
+		t.Fatalf("Failed to set deleted flag: %v", err)
+	}
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "uiduser",
+		SelectedMailboxID: inboxID,
+	}
+
+	conn := server.NewMockConn()
+	srv.HandleUID(conn, "U1", []string{"U1", "UID", "EXPUNGE", "1:*"}, state)
+
+	var remaining int
+	if err := userDB.QueryRow(`SELECT COUNT(*) FROM message_mailbox WHERE mailbox_id = ?`, inboxID).Scan(&remaining); err != nil {
+		t.Fatalf("Failed to count remaining messages: %v", err)
+	}
+	if remaining != 1 {
+		t.Errorf("Expected only \\deleted message expunged (1 remaining), got %d", remaining)
+	}
+}

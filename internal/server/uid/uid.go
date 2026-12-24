@@ -508,9 +508,9 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 
 	// #nosec G202 -- placeholder list is generated internally and contains only "?" placeholders
 	query := `
-		SELECT id, uid FROM message_mailbox
+		SELECT id, uid, flags FROM message_mailbox
 		WHERE mailbox_id = ? AND uid IN (` + strings.Join(placeholders, ",") + `)
-		AND flags LIKE '%\Deleted%'
+		AND LOWER(flags) LIKE '%\deleted%'
 		ORDER BY uid ASC
 	`
 
@@ -521,7 +521,6 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 	}
 	defer func() { _ = rows.Close() }()
 
-	// Collect messages to delete with their UIDs
 	type messageToDelete struct {
 		id  int64
 		uid int64
@@ -529,7 +528,8 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 	var messagesToDelete []messageToDelete
 	for rows.Next() {
 		var msg messageToDelete
-		if err := rows.Scan(&msg.id, &msg.uid); err == nil {
+		var rawFlags sql.NullString
+		if err := rows.Scan(&msg.id, &msg.uid, &rawFlags); err == nil && utils.HasFlag(rawFlags.String, `\Deleted`) {
 			messagesToDelete = append(messagesToDelete, msg)
 		}
 	}

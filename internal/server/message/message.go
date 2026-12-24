@@ -1357,10 +1357,9 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	send := func(r string) { deps.SendResponse(conn, r) }
 	_ = utils.SyncView(userDB, state, send, true)
 
-	// Query for all messages with \Deleted flag
 	rows, err := userDB.Query(`
-		SELECT id, uid FROM message_mailbox
-		WHERE mailbox_id = ? AND flags LIKE '%\Deleted%'
+		SELECT id, uid, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\deleted%'
 		ORDER BY uid ASC
 	`, state.SelectedMailboxID)
 
@@ -1370,7 +1369,6 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	}
 	defer func() { _ = rows.Close() }()
 
-	// Collect messages to delete with their UIDs
 	type messageToDelete struct {
 		id  int64
 		uid int64
@@ -1378,7 +1376,8 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	var messagesToDelete []messageToDelete
 	for rows.Next() {
 		var msg messageToDelete
-		if err := rows.Scan(&msg.id, &msg.uid); err == nil {
+		var rawFlags sql.NullString
+		if err := rows.Scan(&msg.id, &msg.uid, &rawFlags); err == nil && utils.HasFlag(rawFlags.String, `\Deleted`) {
 			messagesToDelete = append(messagesToDelete, msg)
 		}
 	}

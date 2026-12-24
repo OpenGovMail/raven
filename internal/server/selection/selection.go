@@ -195,18 +195,18 @@ func HandleClose(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 	// Delete all messages with \Deleted flag from the mailbox
 	// Query for all messages with \Deleted flag in the current mailbox
 	rows, err := userDB.Query(`
-		SELECT id FROM message_mailbox
-		WHERE mailbox_id = ? AND flags LIKE '%\Deleted%'
+		SELECT id, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\deleted%'
 	`, state.SelectedMailboxID)
 
 	if err == nil {
 		defer func() { _ = rows.Close() }()
 
-		// Collect all message_mailbox IDs to delete
 		var idsToDelete []int64
 		for rows.Next() {
 			var id int64
-			if err := rows.Scan(&id); err == nil {
+			var rawFlags sql.NullString
+			if err := rows.Scan(&id, &rawFlags); err == nil && utils.HasFlag(rawFlags.String, `\Deleted`) {
 				idsToDelete = append(idsToDelete, id)
 			}
 		}
