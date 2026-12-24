@@ -932,12 +932,7 @@ func GetMessageCount(db *sql.DB, mailboxID int64) (int, error) {
 }
 
 func GetUnseenCount(db *sql.DB, mailboxID int64) (int, error) {
-	var count int
-	err := db.QueryRow(`
-		SELECT COUNT(*) FROM message_mailbox
-		WHERE mailbox_id = ? AND (flags IS NULL OR flags NOT LIKE '%\Seen%')
-	`, mailboxID).Scan(&count)
-	return count, err
+	return countUnseen(db, mailboxID)
 }
 
 func UpdateMessageFlags(db *sql.DB, mailboxID, messageID int64, flags string) error {

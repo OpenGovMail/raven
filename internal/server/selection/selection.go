@@ -34,20 +34,11 @@ func resolveStateEmail(state *models.ClientState) string {
 
 func firstUnseenSeq(state *models.ClientState) int {
 	for i, uid := range state.UIDs {
-		if !hasFlag(state.ViewFlags[uid], `\Seen`) {
+		if !utils.HasFlag(state.ViewFlags[uid], `\Seen`) {
 			return i + 1
 		}
 	}
 	return 0
-}
-
-func hasFlag(flags, target string) bool {
-	for flag := range strings.FieldsSeq(flags) {
-		if strings.EqualFold(flag, target) {
-			return true
-		}
-	}
-	return false
 }
 
 // ===== SELECT / EXAMINE =====

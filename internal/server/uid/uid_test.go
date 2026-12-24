@@ -322,6 +322,51 @@ func TestUIDSearch_SeenUnseen(t *testing.T) {
 	}
 }
 
+func TestUIDSearch_SeenUnseenWholeFlag(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "uiduser")
+	msg1ID := server.InsertTestMail(t, database, "uiduser", "Message 1", "sender@test.com", "uiduser@localhost", "INBOX")
+	msg2ID := server.InsertTestMail(t, database, "uiduser", "Message 2", "sender@test.com", "uiduser@localhost", "INBOX")
+	msg3ID := server.InsertTestMail(t, database, "uiduser", "Message 3", "sender@test.com", "uiduser@localhost", "INBOX")
+
+	inboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	userDB := server.GetUserDBByID(t, database, userID)
+
+	for _, u := range []struct {
+		id    int64
+		flags string
+	}{
+		{msg1ID, `\Seen`},
+		{msg2ID, `\SeenCustom $Not\Seen`},
+		{msg3ID, `\Answered \seen`},
+	} {
+		if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = ? WHERE message_id = ? AND mailbox_id = ?`, u.flags, u.id, inboxID); err != nil {
+			t.Fatalf("Failed to update flags: %v", err)
+		}
+	}
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "uiduser",
+		SelectedMailboxID: inboxID,
+	}
+
+	conn := server.NewMockConn()
+	srv.HandleUID(conn, "U1", []string{"U1", "UID", "SEARCH", "UNSEEN"}, state)
+	if got := conn.GetWrittenData(); !strings.Contains(got, "* SEARCH 2\r\n") {
+		t.Errorf("UID SEARCH UNSEEN: expected * SEARCH 2, got: %q", got)
+	}
+
+	conn.ClearWriteBuffer()
+	srv.HandleUID(conn, "U2", []string{"U2", "UID", "SEARCH", "SEEN"}, state)
+	if got := conn.GetWrittenData(); !strings.Contains(got, "* SEARCH 1 3\r\n") {
+		t.Errorf("UID SEARCH SEEN: expected * SEARCH 1 3, got: %q", got)
+	}
+}
+
 // TestUIDStore_FLAGS tests UID STORE FLAGS operation
 func TestUIDStore_FLAGS(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)

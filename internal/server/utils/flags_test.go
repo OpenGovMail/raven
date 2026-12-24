@@ -225,6 +225,32 @@ func TestCalculateNewFlags_EmptyCurrentFlags(t *testing.T) {
 	}
 }
 
+func TestHasFlag(t *testing.T) {
+	tests := []struct {
+		name   string
+		flags  string
+		target string
+		want   bool
+	}{
+		{name: "empty flags", flags: "", target: `\Seen`, want: false},
+		{name: "exact match", flags: `\Seen`, target: `\Seen`, want: true},
+		{name: "case-insensitive match", flags: `\Answered \seen \Flagged`, target: `\Seen`, want: true},
+		{name: "prefix substring does not match", flags: `\SeenCustom`, target: `\Seen`, want: false},
+		{name: "suffix substring does not match", flags: `$Not\Seen`, target: `\Seen`, want: false},
+		{name: "substring alongside real flag matches", flags: `\SeenCustom \SEEN`, target: `\Seen`, want: true},
+		{name: "keyword whole-token case-insensitive", flags: `$Important $NotImportant`, target: `$important`, want: true},
+		{name: "keyword substring does not match", flags: `$NotImportant`, target: `Important`, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HasFlag(tc.flags, tc.target); got != tc.want {
+				t.Errorf("HasFlag(%q, %q) = %v, want %v", tc.flags, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWithRecentFlag(t *testing.T) {
 	tests := []struct {
 		name     string

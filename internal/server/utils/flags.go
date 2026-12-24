@@ -60,6 +60,16 @@ func CalculateNewFlags(currentFlags string, newFlags []string, operation string)
 	return strings.Join(flags, " ")
 }
 
+// HasFlag reports whether target appears as a whitespace-separated flag token (case-insensitive).
+func HasFlag(flags, target string) bool {
+	for flag := range strings.FieldsSeq(flags) {
+		if strings.EqualFold(flag, target) {
+			return true
+		}
+	}
+	return false
+}
+
 // WithRecentFlag marks a newly arrived message as recent, replacing any client-supplied value.
 func WithRecentFlag(flags string) string {
 	kept := make([]string, 0, len(strings.Fields(flags))+1)

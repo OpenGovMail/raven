@@ -469,6 +469,56 @@ func TestGetUnseenCountPerUser(t *testing.T) {
 	}
 }
 
+func TestGetUnseenCountPerUser_CaseInsensitiveWholeFlag(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	mailboxID, _ := CreateMailboxPerUser(db, "INBOX", "\\Inbox")
+
+	strPtr := func(s string) *string { return &s }
+	cases := []struct {
+		subject string
+		flags   *string
+	}{
+		{"Canonical", strPtr(`\Seen`)},
+		{"Lowercase", strPtr(`\Answered \seen`)},
+		{"Uppercase", strPtr(`\SEEN \Flagged`)},
+		{"TabSeparated", strPtr("\\Flagged\t\\Seen")},
+		{"CustomAndSeen", strPtr(`\SeenCustom \Seen`)},
+		{"Empty", strPtr(``)},
+		{"Null", nil},
+		{"PrefixKeyword", strPtr(`\SeenCustom`)},
+		{"SuffixKeyword", strPtr(`$Not\Seen`)},
+		{"BothCustomKeywords", strPtr(`\SeenCustom $Not\Seen`)},
+		{"Unrelated", strPtr(`\Flagged`)},
+	}
+
+	for i, tc := range cases {
+		msgID, err := CreateMessage(db, tc.subject, "", "", time.Now(), 100)
+		if err != nil {
+			t.Fatalf("CreateMessage(%s) failed: %v", tc.subject, err)
+		}
+		var flags any
+		if tc.flags != nil {
+			flags = *tc.flags
+		}
+		if _, err := db.Exec(
+			`INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+			msgID, mailboxID, i+1, flags,
+		); err != nil {
+			t.Fatalf("insert(%s) failed: %v", tc.subject, err)
+		}
+	}
+
+	count, err := GetUnseenCountPerUser(db, mailboxID)
+	if err != nil {
+		t.Fatalf("GetUnseenCountPerUser failed: %v", err)
+	}
+	if count != 6 {
+		t.Errorf("Expected unseen count 6, got %d", count)
+	}
+}
+
 func TestGetRecentCountPerUser(t *testing.T) {
 	db := setupTestDBPerUser(t)
 	defer func() { _ = db.Close() }()

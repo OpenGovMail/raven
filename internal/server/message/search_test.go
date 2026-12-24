@@ -238,6 +238,63 @@ func TestSearchCommand_SeenUnseen(t *testing.T) {
 	}
 }
 
+func TestSearchCommand_FlagWholeTokenCaseInsensitive(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+	userID := server.CreateTestUser(t, database, "testuser")
+
+	msg1ID := server.InsertTestMail(t, database, "testuser", "Msg 1", "sender@test.com", "testuser@localhost", "INBOX")
+	msg2ID := server.InsertTestMail(t, database, "testuser", "Msg 2", "sender@test.com", "testuser@localhost", "INBOX")
+	msg3ID := server.InsertTestMail(t, database, "testuser", "Msg 3", "sender@test.com", "testuser@localhost", "INBOX")
+
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	userDB := server.GetUserDBByID(t, database, userID)
+
+	flagUpdates := []struct {
+		id    int64
+		flags string
+	}{
+		{msg1ID, `\seen`},
+		{msg2ID, `\SeenCustom $Not\Seen \Recent`},
+		{msg3ID, `\SEEN $FlaggedExtra`},
+	}
+	for _, u := range flagUpdates {
+		if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = ? WHERE message_id = ? AND mailbox_id = ?`, u.flags, u.id, mailboxID); err != nil {
+			t.Fatalf("Failed to set flags %q: %v", u.flags, err)
+		}
+	}
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+	}
+
+	tests := []struct {
+		name     string
+		criteria []string
+		wantLine string
+	}{
+		{name: "UNSEEN matches custom Seen substring", criteria: []string{"UNSEEN"}, wantLine: "* SEARCH 2\r\n"},
+		{name: "SEEN matches case-insensitive whole flags only", criteria: []string{"SEEN"}, wantLine: "* SEARCH 1 3\r\n"},
+		{name: "NEW matches recent message with custom Seen substring", criteria: []string{"NEW"}, wantLine: "* SEARCH 2\r\n"},
+		{name: "KEYWORD matches whole token case-insensitively", criteria: []string{"KEYWORD", `$not\seen`}, wantLine: "* SEARCH 2\r\n"},
+		{name: "KEYWORD ignores substring", criteria: []string{"KEYWORD", "Flagged"}, wantLine: "* SEARCH\r\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := server.NewMockConn()
+			parts := append([]string{"S1", "SEARCH"}, tc.criteria...)
+			srv.HandleSearch(conn, "S1", parts, state)
+			if got := conn.GetWrittenData(); !strings.Contains(got, tc.wantLine) {
+				t.Errorf("SEARCH %v: expected %q in response, got: %q", tc.criteria, tc.wantLine, got)
+			}
+		})
+	}
+}
+
 // TestSearchCommand_FromHeader tests SEARCH FROM
 func TestSearchCommand_FromHeader(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)

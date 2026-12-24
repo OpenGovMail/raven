@@ -213,81 +213,79 @@ func evaluateTokens(msg messageInfo, tokens []string, charset string, email stri
 			i++
 
 		case "ANSWERED":
-			if !strings.Contains(msg.flags, "\\Answered") {
+			if !utils.HasFlag(msg.flags, `\Answered`) {
 				return false
 			}
 			i++
 
 		case "DELETED":
-			if !strings.Contains(msg.flags, "\\Deleted") {
+			if !utils.HasFlag(msg.flags, `\Deleted`) {
 				return false
 			}
 			i++
 
 		case "DRAFT":
-			if !strings.Contains(msg.flags, "\\Draft") {
+			if !utils.HasFlag(msg.flags, `\Draft`) {
 				return false
 			}
 			i++
 
 		case "FLAGGED":
-			if !strings.Contains(msg.flags, "\\Flagged") {
+			if !utils.HasFlag(msg.flags, `\Flagged`) {
 				return false
 			}
 			i++
 
 		case "NEW":
-			// NEW = RECENT UNSEEN
-			if !strings.Contains(msg.flags, "\\Recent") || strings.Contains(msg.flags, "\\Seen") {
+			if !utils.HasFlag(msg.flags, `\Recent`) || utils.HasFlag(msg.flags, `\Seen`) {
 				return false
 			}
 			i++
 
 		case "OLD":
-			// OLD = NOT RECENT
-			if strings.Contains(msg.flags, "\\Recent") {
+			if utils.HasFlag(msg.flags, `\Recent`) {
 				return false
 			}
 			i++
 
 		case "RECENT":
-			if !strings.Contains(msg.flags, "\\Recent") {
+			if !utils.HasFlag(msg.flags, `\Recent`) {
 				return false
 			}
 			i++
 
 		case "SEEN":
-			if !strings.Contains(msg.flags, "\\Seen") {
+			if !utils.HasFlag(msg.flags, `\Seen`) {
 				return false
 			}
 			i++
 
 		case "UNANSWERED":
-			if strings.Contains(msg.flags, "\\Answered") {
+			if utils.HasFlag(msg.flags, `\Answered`) {
 				return false
 			}
 			i++
 
 		case "UNDELETED":
-			if strings.Contains(msg.flags, "\\Deleted") {
+			if utils.HasFlag(msg.flags, `\Deleted`) {
 				return false
 			}
 			i++
 
 		case "UNDRAFT":
-			if strings.Contains(msg.flags, "\\Draft") {
+			if utils.HasFlag(msg.flags, `\Draft`) {
 				return false
 			}
 			i++
 
 		case "UNFLAGGED":
-			if strings.Contains(msg.flags, "\\Flagged") {
+			if utils.HasFlag(msg.flags, `\Flagged`) {
 				return false
 			}
 			i++
 
 		case "UNSEEN":
-			if strings.Contains(msg.flags, "\\Seen") {
+			if utils.HasFlag(msg.flags, `\Seen`) {
 				return false
 			}
 			i++
@@ -359,25 +357,23 @@ func evaluateTokens(msg messageInfo, tokens []string, charset string, email stri
 			i++
 
 		case "KEYWORD":
-			// KEYWORD <flag>
 			if i+1 >= len(tokens) {
 				return false
 			}
 			i++
 			keyword := unquote(tokens[i])
-			if !strings.Contains(msg.flags, keyword) {
+			if !utils.HasFlag(msg.flags, keyword) {
 				return false
 			}
 			i++
 
 		case "UNKEYWORD":
-			// UNKEYWORD <flag>
 			if i+1 >= len(tokens) {
 				return false
 			}
 			i++
 			keyword := unquote(tokens[i])
-			if strings.Contains(msg.flags, keyword) {
+			if utils.HasFlag(msg.flags, keyword) {
 				return false
 			}
 			i++

@@ -523,6 +523,34 @@ func TestStatusCommand_RecentAndUnseenAreDistinct(t *testing.T) {
 	}
 }
 
+func TestStatusCommand_UnseenWholeFlag(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+	database := server.GetDatabaseFromServer(srv)
+	server.CreateTestUser(t, database, "testuser")
+
+	seenID := server.InsertTestMail(t, database, "testuser", "Seen", "sender@example.com", "testuser@example.com", "INBOX")
+	lowerSeenID := server.InsertTestMail(t, database, "testuser", "Lower Seen", "sender@example.com", "testuser@example.com", "INBOX")
+	customFlagID := server.InsertTestMail(t, database, "testuser", "Custom Flag", "sender@example.com", "testuser@example.com", "INBOX")
+
+	server.UpdateMessageFlags(t, database, "testuser", seenID, `\Seen`)
+	server.UpdateMessageFlags(t, database, "testuser", lowerSeenID, `\Answered \seen`)
+	server.UpdateMessageFlags(t, database, "testuser", customFlagID, `\SeenCustom $Not\Seen`)
+
+	srv.HandleStatus(conn, "A001", []string{"A001", "STATUS", "INBOX", "(UNSEEN)"}, state)
+
+	response := conn.GetWrittenData()
+	lines := strings.Split(strings.TrimSpace(response), "\r\n")
+	if len(lines) != 2 {
+		t.Fatalf("Expected 2 response lines, got %d: %v", len(lines), lines)
+	}
+	if !strings.Contains(lines[0], "UNSEEN 1") {
+		t.Errorf("Expected UNSEEN 1, got: %s", lines[0])
+	}
+}
+
 // TestStatusCommand_InvalidStatusItem tests STATUS command with unknown status item
 func TestStatusCommand_InvalidStatusItem(t *testing.T) {
 	srv := server.SetupTestServerSimple(t)
