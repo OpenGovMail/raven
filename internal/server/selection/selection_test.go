@@ -1,9 +1,12 @@
 package selection_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"raven/internal/db"
 	"raven/internal/models"
 	"raven/internal/server"
 )
@@ -884,5 +887,211 @@ func TestCloseCommand_DatabaseError(t *testing.T) {
 	// State should still be reset
 	if state.SelectedMailboxID != 0 {
 		t.Error("SelectedMailboxID should be 0 after CLOSE")
+	}
+}
+
+func TestSelectCommand_FirstUnseen(t *testing.T) {
+	type msgSpec struct {
+		uid   int64
+		flags *string
+	}
+	strPtr := func(s string) *string { return &s }
+
+	tests := []struct {
+		name       string
+		cmd        string
+		messages   []msgSpec
+		wantUnseen int
+	}{
+		{
+			name:       "empty mailbox omits UNSEEN",
+			cmd:        "SELECT",
+			messages:   nil,
+			wantUnseen: 0,
+		},
+		{
+			name: "all messages seen omits UNSEEN",
+			cmd:  "SELECT",
+			messages: []msgSpec{
+				{uid: 1, flags: strPtr(`\Seen`)},
+				{uid: 2, flags: strPtr(`\Answered \Seen`)},
+			},
+			wantUnseen: 0,
+		},
+		{
+			name: "first message with empty flags is unseen",
+			cmd:  "SELECT",
+			messages: []msgSpec{
+				{uid: 1, flags: strPtr("")},
+				{uid: 2, flags: strPtr(`\Seen`)},
+			},
+			wantUnseen: 1,
+		},
+		{
+			name: "first message with NULL flags is unseen",
+			cmd:  "SELECT",
+			messages: []msgSpec{
+				{uid: 1, flags: nil},
+				{uid: 2, flags: strPtr(`\Seen`)},
+			},
+			wantUnseen: 1,
+		},
+		{
+			name: "non-contiguous UIDs return sequence number not UID",
+			cmd:  "SELECT",
+			messages: []msgSpec{
+				{uid: 10, flags: strPtr(`\Seen`)},
+				{uid: 25, flags: strPtr(`\Flagged \Seen`)},
+				{uid: 42, flags: strPtr(`\Flagged`)},
+				{uid: 99, flags: strPtr("")},
+			},
+			wantUnseen: 3,
+		},
+		{
+			name: "case-insensitive seen flag is treated as seen",
+			cmd:  "SELECT",
+			messages: []msgSpec{
+				{uid: 1, flags: strPtr(`\seen`)},
+				{uid: 2, flags: strPtr(`\Answered \SEEN`)},
+				{uid: 3, flags: strPtr(`\Draft`)},
+			},
+			wantUnseen: 3,
+		},
+		{
+			name: "custom flag containing Seen substring is still unseen",
+			cmd:  "SELECT",
+			messages: []msgSpec{
+				{uid: 1, flags: strPtr(`\Seen`)},
+				{uid: 2, flags: strPtr(`\SeenCustom $Not\Seen`)},
+			},
+			wantUnseen: 2,
+		},
+		{
+			name: "EXAMINE reports first unseen sequence number",
+			cmd:  "EXAMINE",
+			messages: []msgSpec{
+				{uid: 5, flags: strPtr(`\Seen`)},
+				{uid: 12, flags: strPtr(`\Recent`)},
+			},
+			wantUnseen: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := server.SetupTestServerSimple(t)
+			database := server.GetDatabaseFromServer(srv)
+			userID := server.CreateTestUser(t, database, "testuser")
+			mailboxID, err := server.GetMailboxID(t, database, userID, "INBOX")
+			if err != nil {
+				t.Fatalf("Failed to get INBOX id: %v", err)
+			}
+
+			userDB := server.GetUserDB(t, srv, "testuser@localhost")
+			if len(tt.messages) > 0 {
+				msgID, err := db.CreateMessage(userDB, "Subject", "sender@test.com", "testuser@localhost", time.Now(), 100)
+				if err != nil {
+					t.Fatalf("Failed to create message: %v", err)
+				}
+				for _, m := range tt.messages {
+					var flags any
+					if m.flags != nil {
+						flags = *m.flags
+					}
+					if _, err := userDB.Exec(
+						`INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+						msgID, mailboxID, m.uid, flags,
+					); err != nil {
+						t.Fatalf("Failed to insert message_mailbox uid=%d: %v", m.uid, err)
+					}
+				}
+			}
+
+			conn := server.NewMockConn()
+			state := &models.ClientState{
+				Authenticated: true,
+				UserID:        userID,
+				Username:      "testuser",
+			}
+
+			if tt.cmd == "EXAMINE" {
+				srv.HandleExamine(conn, "A1", []string{"A1", "EXAMINE", "INBOX"}, state)
+			} else {
+				srv.HandleSelect(conn, "A1", []string{"A1", "SELECT", "INBOX"}, state)
+			}
+
+			response := conn.GetWrittenData()
+			if tt.wantUnseen == 0 {
+				if strings.Contains(response, "[UNSEEN ") {
+					t.Errorf("Expected no UNSEEN response, got: %s", response)
+				}
+				return
+			}
+
+			wantLine := fmt.Sprintf("* OK [UNSEEN %d] Message %d is first unseen", tt.wantUnseen, tt.wantUnseen)
+			if !strings.Contains(response, wantLine) {
+				t.Errorf("Expected %q in response, got: %s", wantLine, response)
+			}
+		})
+	}
+}
+
+func BenchmarkSelectFirstUnseen(b *testing.B) {
+	dbManager, err := db.NewDBManager(b.TempDir())
+	if err != nil {
+		b.Fatalf("Failed to initialize DBManager: %v", err)
+	}
+	defer func() { _ = dbManager.Close() }()
+
+	srv := server.TestServerWithDBManager(dbManager)
+	const email = "bench@localhost"
+	userDB, err := dbManager.GetUserDB(email)
+	if err != nil {
+		b.Fatalf("Failed to get user DB: %v", err)
+	}
+	mailboxID, err := db.GetMailboxByNamePerUser(userDB, "INBOX")
+	if err != nil {
+		b.Fatalf("Failed to get INBOX id: %v", err)
+	}
+	msgID, err := db.CreateMessage(userDB, "Bench", "sender@test.com", email, time.Now(), 100)
+	if err != nil {
+		b.Fatalf("Failed to create message: %v", err)
+	}
+
+	const totalMessages = 100000
+	tx, err := userDB.Begin()
+	if err != nil {
+		b.Fatalf("Failed to begin tx: %v", err)
+	}
+	stmt, err := tx.Prepare(`INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`)
+	if err != nil {
+		b.Fatalf("Failed to prepare insert: %v", err)
+	}
+	for uid := 1; uid <= totalMessages; uid++ {
+		flags := `\Seen`
+		if uid == 1 {
+			flags = ""
+		}
+		if _, err := stmt.Exec(msgID, mailboxID, uid, flags); err != nil {
+			b.Fatalf("Failed to insert uid=%d: %v", uid, err)
+		}
+	}
+	_ = stmt.Close()
+	if err := tx.Commit(); err != nil {
+		b.Fatalf("Failed to commit: %v", err)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		conn := server.NewMockConn()
+		state := &models.ClientState{
+			Authenticated: true,
+			Username:      "bench",
+			Email:         email,
+		}
+		srv.HandleSelect(conn, "A1", []string{"A1", "SELECT", "INBOX"}, state)
+		if !strings.Contains(conn.GetWrittenData(), "* OK [UNSEEN 1] Message 1 is first unseen") {
+			b.Fatalf("Missing expected UNSEEN 1 in response: %s", conn.GetWrittenData())
+		}
 	}
 }

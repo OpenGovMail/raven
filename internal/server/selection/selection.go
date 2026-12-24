@@ -32,6 +32,24 @@ func resolveStateEmail(state *models.ClientState) string {
 	return state.Username + "@localhost"
 }
 
+func firstUnseenSeq(state *models.ClientState) int {
+	for i, uid := range state.UIDs {
+		if !hasFlag(state.ViewFlags[uid], `\Seen`) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func hasFlag(flags, target string) bool {
+	for flag := range strings.FieldsSeq(flags) {
+		if strings.EqualFold(flag, target) {
+			return true
+		}
+	}
+	return false
+}
+
 // ===== SELECT / EXAMINE =====
 
 func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
@@ -103,20 +121,7 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	}
 	count := len(state.UIDs)
 	recent := len(state.Recent)
-
-	// Get the first unseen message sequence number (RFC 3501 requirement)
-	var unseenSeqNum int
-	query := `
-		SELECT seq_num FROM (
-			SELECT ROW_NUMBER() OVER (ORDER BY uid ASC) as seq_num, flags
-			FROM message_mailbox
-			WHERE mailbox_id = ?
-		) WHERE flags IS NULL OR flags NOT LIKE '%\Seen%'
-		ORDER BY seq_num ASC
-		LIMIT 1
-	`
-	err = targetDB.QueryRow(query, mailboxID).Scan(&unseenSeqNum)
-	hasUnseen := (err == nil && unseenSeqNum > 0)
+	unseenSeqNum := firstUnseenSeq(state)
 
 	// Send REQUIRED untagged responses in the correct order per RFC 3501
 	// For SELECT: FLAGS, EXISTS, RECENT
@@ -128,7 +133,7 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", recent))
 
 	// Send REQUIRED OK untagged responses
-	if hasUnseen {
+	if unseenSeqNum > 0 {
 		deps.SendResponse(conn, fmt.Sprintf("* OK [UNSEEN %d] Message %d is first unseen", unseenSeqNum, unseenSeqNum))
 	}
 	deps.SendResponse(conn, fmt.Sprintf("* OK [UIDVALIDITY %d] UIDs valid", uidValidity))
