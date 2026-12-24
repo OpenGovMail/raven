@@ -32,6 +32,15 @@ func resolveStateEmail(state *models.ClientState) string {
 	return state.Username + "@localhost"
 }
 
+func firstUnseenSeq(state *models.ClientState) int {
+	for i, uid := range state.UIDs {
+		if !utils.HasFlag(state.ViewFlags[uid], `\Seen`) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // ===== SELECT / EXAMINE =====
 
 func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, state *models.ClientState) {
@@ -103,20 +112,7 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	}
 	count := len(state.UIDs)
 	recent := len(state.Recent)
-
-	// Get the first unseen message sequence number (RFC 3501 requirement)
-	var unseenSeqNum int
-	query := `
-		SELECT seq_num FROM (
-			SELECT ROW_NUMBER() OVER (ORDER BY uid ASC) as seq_num, flags
-			FROM message_mailbox
-			WHERE mailbox_id = ?
-		) WHERE flags IS NULL OR flags NOT LIKE '%\Seen%'
-		ORDER BY seq_num ASC
-		LIMIT 1
-	`
-	err = targetDB.QueryRow(query, mailboxID).Scan(&unseenSeqNum)
-	hasUnseen := (err == nil && unseenSeqNum > 0)
+	unseenSeqNum := firstUnseenSeq(state)
 
 	// Send REQUIRED untagged responses in the correct order per RFC 3501
 	// For SELECT: FLAGS, EXISTS, RECENT
@@ -128,7 +124,7 @@ func HandleSelect(deps ServerDeps, conn net.Conn, tag string, parts []string, st
 	deps.SendResponse(conn, fmt.Sprintf("* %d RECENT", recent))
 
 	// Send REQUIRED OK untagged responses
-	if hasUnseen {
+	if unseenSeqNum > 0 {
 		deps.SendResponse(conn, fmt.Sprintf("* OK [UNSEEN %d] Message %d is first unseen", unseenSeqNum, unseenSeqNum))
 	}
 	deps.SendResponse(conn, fmt.Sprintf("* OK [UIDVALIDITY %d] UIDs valid", uidValidity))
@@ -199,18 +195,18 @@ func HandleClose(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 	// Delete all messages with \Deleted flag from the mailbox
 	// Query for all messages with \Deleted flag in the current mailbox
 	rows, err := userDB.Query(`
-		SELECT id FROM message_mailbox
-		WHERE mailbox_id = ? AND flags LIKE '%\Deleted%'
+		SELECT id, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\deleted%'
 	`, state.SelectedMailboxID)
 
 	if err == nil {
 		defer func() { _ = rows.Close() }()
 
-		// Collect all message_mailbox IDs to delete
 		var idsToDelete []int64
 		for rows.Next() {
 			var id int64
-			if err := rows.Scan(&id); err == nil {
+			var rawFlags sql.NullString
+			if err := rows.Scan(&id, &rawFlags); err == nil && utils.HasFlag(rawFlags.String, `\Deleted`) {
 				idsToDelete = append(idsToDelete, id)
 			}
 		}

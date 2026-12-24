@@ -428,10 +428,18 @@ func GetMessageCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
 }
 
 func GetUnseenCountPerUser(db *sql.DB, mailboxID int64) (int, error) {
+	return countUnseen(db, mailboxID)
+}
+
+func countUnseen(db *sql.DB, mailboxID int64) (int, error) {
 	var count int
 	err := db.QueryRow(`
 		SELECT COUNT(*) FROM message_mailbox
-		WHERE mailbox_id = ? AND (flags IS NULL OR flags NOT LIKE '%\Seen%')
+		WHERE mailbox_id = ?
+		  AND (
+			flags IS NULL
+			OR ' ' || LOWER(REPLACE(REPLACE(REPLACE(flags, char(9), ' '), char(10), ' '), char(13), ' ')) || ' ' NOT LIKE '% \seen %'
+		  )
 	`, mailboxID).Scan(&count)
 	return count, err
 }

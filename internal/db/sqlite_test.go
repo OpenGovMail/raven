@@ -1051,6 +1051,42 @@ func TestGetUnseenCount(t *testing.T) {
 	}
 }
 
+func TestGetUnseenCount_CaseInsensitiveWholeFlag(t *testing.T) {
+	db := setupTestDB(t)
+	defer func() { _ = db.Close() }()
+
+	domainID, _ := CreateDomain(db, "example.com")
+	userID, _ := CreateUser(db, "testuser", domainID)
+	mailboxID, _ := CreateMailbox(db, userID, "INBOX", "\\Inbox")
+
+	cases := []string{
+		`\Seen`,
+		`\Answered \seen`,
+		`\SEEN \Flagged`,
+		`\SeenCustom`,
+		`$Not\Seen`,
+		``,
+	}
+
+	for _, flags := range cases {
+		msgID, err := CreateMessage(db, "Test", "", "", time.Now(), 100)
+		if err != nil {
+			t.Fatalf("CreateMessage failed: %v", err)
+		}
+		if err := AddMessageToMailbox(db, msgID, mailboxID, flags, time.Now()); err != nil {
+			t.Fatalf("AddMessageToMailbox(%q) failed: %v", flags, err)
+		}
+	}
+
+	count, err := GetUnseenCount(db, mailboxID)
+	if err != nil {
+		t.Fatalf("GetUnseenCount failed: %v", err)
+	}
+	if count != 3 {
+		t.Errorf("Expected unseen count 3, got %d", count)
+	}
+}
+
 func TestUpdateMessageFlags(t *testing.T) {
 	db := setupTestDB(t)
 	defer func() { _ = db.Close() }()

@@ -1,63 +1,74 @@
 package utils
 
 import (
+	"slices"
 	"strings"
 )
 
-// CalculateNewFlags determines the new flags based on the operation
+// CalculateNewFlags determines the new flags based on the operation.
 func CalculateNewFlags(currentFlags string, newFlags []string, operation string) string {
-	// Parse current flags into a map
-	flagMap := make(map[string]bool)
-	if currentFlags != "" {
-		for _, flag := range strings.Fields(currentFlags) {
-			flagMap[flag] = true
+	flagMap := make(map[string]string)
+	for flag := range strings.FieldsSeq(currentFlags) {
+		key := strings.ToLower(flag)
+		if _, exists := flagMap[key]; !exists {
+			flagMap[key] = flag
 		}
 	}
 
 	switch operation {
 	case "FLAGS":
-		// Replace all flags (except \Recent which server manages)
-		wasRecent := false
-		for flag := range flagMap {
-			if strings.EqualFold(flag, `\Recent`) {
-				wasRecent = true
-				break
-			}
-		}
-		flagMap = make(map[string]bool)
+		_, wasRecent := flagMap[`\recent`]
+		flagMap = make(map[string]string)
 		if wasRecent {
-			flagMap[`\Recent`] = true
+			flagMap[`\recent`] = `\Recent`
 		}
 		for _, flag := range newFlags {
-			if !strings.EqualFold(flag, `\Recent`) {
-				flagMap[flag] = true
+			key := strings.ToLower(flag)
+			if key == `\recent` {
+				continue
+			}
+			if _, exists := flagMap[key]; !exists {
+				flagMap[key] = flag
 			}
 		}
 
 	case "+FLAGS":
-		// Add flags
 		for _, flag := range newFlags {
-			if !strings.EqualFold(flag, `\Recent`) {
-				flagMap[flag] = true
+			key := strings.ToLower(flag)
+			if key == `\recent` {
+				continue
+			}
+			if _, exists := flagMap[key]; !exists {
+				flagMap[key] = flag
 			}
 		}
 
 	case "-FLAGS":
-		// Remove flags
 		for _, flag := range newFlags {
-			if !strings.EqualFold(flag, `\Recent`) {
-				delete(flagMap, flag)
+			key := strings.ToLower(flag)
+			if key != `\recent` {
+				delete(flagMap, key)
 			}
 		}
 	}
 
-	// Convert map back to string
-	var flags []string
-	for flag := range flagMap {
+	flags := make([]string, 0, len(flagMap))
+	for _, flag := range flagMap {
 		flags = append(flags, flag)
 	}
+	slices.Sort(flags)
 
 	return strings.Join(flags, " ")
+}
+
+// HasFlag reports whether target appears as a whitespace-separated flag token (case-insensitive).
+func HasFlag(flags, target string) bool {
+	for flag := range strings.FieldsSeq(flags) {
+		if strings.EqualFold(flag, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // WithRecentFlag marks a newly arrived message as recent, replacing any client-supplied value.
