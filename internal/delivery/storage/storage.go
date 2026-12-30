@@ -147,7 +147,7 @@ func (s *Storage) DeliverMessage(recipient string, msg *parser.Message, folder s
 	err = db.RecordDeliveryPerUser(targetDB, messageID, recipient, msg.From, "delivered", "250 OK")
 	if err != nil {
 		// Log but don't fail - delivery tracking is not critical
-		fmt.Printf("Warning: failed to record delivery: %v\n", err)
+		log.Printf("Warning: failed to record delivery: %v", err)
 	}
 
 	return nil

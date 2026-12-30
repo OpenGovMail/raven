@@ -403,7 +403,7 @@ func HandleStartTLS(deps ServerDeps, clientHandler ClientHandler, conn net.Conn,
 
 	cert, err := tls.LoadX509KeyPair(deps.GetCertPath(), deps.GetKeyPath())
 	if err != nil {
-		fmt.Printf("Failed to load TLS cert/key: %v\n", err)
+		log.Printf("Failed to load TLS cert/key: %v", err)
 		deps.SendResponse(conn, fmt.Sprintf("%s BAD TLS not available", tag))
 		return
 	}

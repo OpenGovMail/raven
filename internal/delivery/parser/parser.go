@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"net/mail"
@@ -225,22 +226,17 @@ func ParseMIMEMessage(rawMessage string) (*ParsedMessage, error) {
 		contentType = "text/plain; charset=us-ascii"
 	}
 
-	fmt.Printf("DEBUG ParseMIMEMessage: Content-Type='%s'\n", contentType)
-
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
-		fmt.Printf("DEBUG ParseMIMEMessage: Failed to parse Content-Type: %v\n", err)
+		log.Printf("ParseMIMEMessage: Failed to parse Content-Type: %v", err)
 		mediaType = "text/plain"
 		params = map[string]string{"charset": "us-ascii"}
 	}
-
-	fmt.Printf("DEBUG ParseMIMEMessage: mediaType='%s', boundary='%s'\n", mediaType, params["boundary"])
 
 	// Handle multipart messages
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if boundary != "" {
-			fmt.Printf("DEBUG ParseMIMEMessage: Parsing multipart with boundary='%s'\n", boundary)
 
 			// Initialize parts list and add the root multipart container as the first part
 			parsed.Parts = []MessagePart{{
@@ -260,16 +256,14 @@ func ParseMIMEMessage(rawMessage string) (*ParsedMessage, error) {
 			rootIdx := 0
 			err = parseMultipart(msg.Body, boundary, 0, &rootIdx, &parsed.Parts)
 			if err != nil {
-				fmt.Printf("DEBUG ParseMIMEMessage: multipart parsing failed: %v\n", err)
+				log.Printf("ParseMIMEMessage: multipart parsing failed: %v", err)
 				return nil, fmt.Errorf("failed to parse multipart: %v", err)
 			}
-			fmt.Printf("DEBUG ParseMIMEMessage: Successfully parsed %d parts (including root container)\n", len(parsed.Parts))
 		} else {
-			fmt.Printf("DEBUG ParseMIMEMessage: multipart detected but no boundary!\n")
+			log.Printf("ParseMIMEMessage: multipart detected but no boundary!")
 		}
 	} else {
 		// Single part message
-		fmt.Printf("DEBUG ParseMIMEMessage: Single-part message (not multipart)\n")
 		bodyBytes, err := io.ReadAll(msg.Body)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read body: %v", err)
@@ -300,24 +294,22 @@ func ParseMIMEMessage(rawMessage string) (*ParsedMessage, error) {
 // parseMultipart recursively parses multipart MIME messages
 // Returns a flat list of parts with proper parent-child relationships
 func parseMultipart(body io.Reader, boundary string, depth int, parentPartIdx *int, allParts *[]MessagePart) error {
-	fmt.Printf("DEBUG parseMultipart: boundary='%s', depth=%d, parentPartIdx=%v\n", boundary, depth, parentPartIdx)
 
 	mr := multipart.NewReader(body, boundary)
 	for {
 		p, err := mr.NextPart()
 		if err == io.EOF {
-			fmt.Printf("DEBUG parseMultipart: EOF reached at depth %d\n", depth)
 			break
 		}
 		if err != nil {
-			fmt.Printf("DEBUG parseMultipart: NextPart error: %v\n", err)
+			log.Printf("parseMultipart: NextPart error: %v", err)
 			return err
 		}
 
 		// Read part content
 		content, err := io.ReadAll(p)
 		if err != nil {
-			fmt.Printf("DEBUG parseMultipart: ReadAll error: %v\n", err)
+			log.Printf("parseMultipart: ReadAll error: %v", err)
 			continue
 		}
 
@@ -338,9 +330,6 @@ func parseMultipart(body io.Reader, boundary string, depth int, parentPartIdx *i
 		disposition := p.Header.Get("Content-Disposition")
 		filename := p.FileName()
 		contentID := p.Header.Get("Content-ID")
-
-		fmt.Printf("DEBUG parseMultipart: Found part: type='%s', disposition='%s', filename='%s', size=%d, depth=%d\n",
-			mediaType, disposition, filename, len(content), depth)
 
 		// Store parent part index if we have a parent
 		var parentPartID sql.NullInt64
@@ -363,8 +352,6 @@ func parseMultipart(body io.Reader, boundary string, depth int, parentPartIdx *i
 
 		// If this is a multipart container, recursively parse it
 		if strings.HasPrefix(mediaType, "multipart/") && params["boundary"] != "" {
-			fmt.Printf("DEBUG parseMultipart: Part is nested multipart/%s with boundary='%s'\n",
-				strings.TrimPrefix(mediaType, "multipart/"), params["boundary"])
 
 			// Store the multipart container itself (with empty content)
 			part.TextContent = ""
@@ -372,18 +359,16 @@ func parseMultipart(body io.Reader, boundary string, depth int, parentPartIdx *i
 
 			// The current part's index in the global parts array (0-based)
 			currentPartIdx := len(*allParts) - 1
-			fmt.Printf("DEBUG parseMultipart: Added multipart container at index %d (will be parent)\n", currentPartIdx)
 
 			// Parse sub-parts recursively, passing the current part's index as parent
 			// Children will be appended AFTER the parent, ensuring correct storage order
 			err := parseMultipart(bytes.NewReader(content), params["boundary"], depth+1, &currentPartIdx, allParts)
 			if err != nil {
-				fmt.Printf("DEBUG parseMultipart: Error parsing nested multipart: %v\n", err)
+				log.Printf("parseMultipart: Error parsing nested multipart: %v", err)
 			}
 		} else {
 			// Regular content part
 			*allParts = append(*allParts, part)
-			fmt.Printf("DEBUG parseMultipart: Added content part at index %d (type=%s)\n", len(*allParts)-1, mediaType)
 		}
 	}
 
@@ -458,10 +443,9 @@ func StoreMessagePerUserWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, pars
 						blobID = sql.NullInt64{Valid: true, Int64: id}
 						// Clear text content since it's in S3
 						part.TextContent = ""
-						fmt.Printf("Stored attachment in S3 with shared deduplication: %s (blob_id: %d, s3_id: %s)\n", part.Filename, id, s3BlobID)
 					}
 				} else {
-					fmt.Printf("Failed to store in S3, falling back to local: %v\n", err)
+					log.Printf("Failed to store in S3, falling back to local: %v", err)
 					// Fall back to local storage with encoding-aware deduplication
 					id, err = db.StoreBlobWithEncoding(sharedDB, part.TextContent, part.ContentTransferEncoding)
 					if err == nil {
@@ -489,14 +473,12 @@ func StoreMessagePerUserWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, pars
 			if parentIdx >= 0 && parentIdx < len(parsed.Parts) {
 				if dbID, exists := partIndexToDBID[parentIdx]; exists {
 					parentDBID = sql.NullInt64{Valid: true, Int64: dbID}
-					fmt.Printf("DEBUG StoreMessage: Part idx=%d references parent idx=%d (db_id=%d)\n",
-						partIdx, parentIdx, dbID)
 				} else {
-					fmt.Printf("DEBUG StoreMessage: WARNING - Part idx=%d references parent idx=%d which hasn't been stored yet\n",
+					log.Printf("StoreMessage: WARNING - Part idx=%d references parent idx=%d which hasn't been stored yet",
 						partIdx, parentIdx)
 				}
 			} else {
-				fmt.Printf("DEBUG StoreMessage: WARNING - Part idx=%d has invalid parent idx=%d\n",
+				log.Printf("StoreMessage: WARNING - Part idx=%d has invalid parent idx=%d",
 					partIdx, parentIdx)
 			}
 		}
@@ -526,8 +508,6 @@ func StoreMessagePerUserWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, pars
 
 		// Track the database id for this part index
 		partIndexToDBID[partIdx] = partDBID
-		fmt.Printf("DEBUG StoreMessage: Stored part idx=%d (type=%s) as db_id=%d with part_number=%d (parent_db_id=%v)\n",
-			partIdx, part.ContentType, partDBID, relativePartNumber, parentDBID)
 	}
 
 	return messageID, nil
@@ -549,11 +529,9 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 	headers, err := db.GetMessageHeaders(userDB, messageID)
 	if err != nil {
 		// If we can't get headers, try to reconstruct from addresses and metadata
-		fmt.Printf("WARNING: Failed to get message headers for message %d: %v\n", messageID, err)
+		log.Printf("WARNING: Failed to get message headers for message %d: %v", messageID, err)
 		headers = []map[string]string{}
 	}
-
-	fmt.Printf("DEBUG ReconstructMessage: Starting reconstruction with %d headers, %d parts\n", len(headers), len(parts))
 
 	// For multipart messages, we need to determine this early to filter headers correctly
 	isMultipart := len(parts) > 1
@@ -570,19 +548,16 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 			hasStoredContentType = true
 			// Skip Content-Type header for multipart messages - we'll generate it
 			if isMultipart {
-				fmt.Printf("DEBUG ReconstructMessage: Filtering out stored Content-Type header\n")
 				continue
 			}
 		} else if headerName == "mime-version" {
 			// Skip MIME-Version for multipart messages - we'll add it when needed
 			if isMultipart {
-				fmt.Printf("DEBUG ReconstructMessage: Filtering out stored MIME-Version header\n")
 				continue
 			}
 		} else if headerName == "content-transfer-encoding" {
 			// RFC 2045: multipart entities MUST NOT have a Content-Transfer-Encoding
 			if isMultipart {
-				fmt.Printf("DEBUG ReconstructMessage: Filtering out stored Content-Transfer-Encoding header for multipart\n")
 				continue
 			}
 		}
@@ -592,7 +567,6 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 	// Use filtered headers for multipart messages
 	if isMultipart {
 		headers = filteredHeaders
-		fmt.Printf("DEBUG ReconstructMessage: After filtering, %d headers remain\n", len(headers))
 	}
 
 	// Build message headers
@@ -606,10 +580,9 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 			value := unfoldHeaderValue(header["value"])
 			buf.WriteString(fmt.Sprintf("%s: %s\r\n", name, value))
 		}
-		fmt.Printf("DEBUG ReconstructMessage: Wrote %d stored headers\n", len(headers))
 	} else {
 		// Fallback: Build minimal headers from addresses and metadata for old messages
-		fmt.Printf("WARNING: No stored headers found for message %d, using fallback\n", messageID)
+		log.Printf("WARNING: No stored headers found for message %d, using fallback", messageID)
 
 		// Get addresses from user database
 		fromAddrs, _ := db.GetMessageAddresses(userDB, messageID, "from")
@@ -691,13 +664,7 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 			node := &PartNode{Part: part, Children: []*PartNode{}}
 			partNodesById[partID] = node
 
-			// Debug: Show part structure
-			if parentID, hasParent := part["parent_part_id"].(int64); hasParent {
-				fmt.Printf("DEBUG ReconstructMessage: Part id=%d num=%d (type=%s) has parent_part_id=%d\n",
-					partID, part["part_number"].(int64), part["content_type"].(string), parentID)
-			} else {
-				fmt.Printf("DEBUG ReconstructMessage: Part id=%d num=%d (type=%s) is root (no parent)\n",
-					partID, part["part_number"].(int64), part["content_type"].(string))
+			if _, hasParent := part["parent_part_id"].(int64); !hasParent {
 				rootParts = append(rootParts, node)
 			}
 		}
@@ -707,10 +674,8 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 			if parentPartID, ok := node.Part["parent_part_id"].(int64); ok {
 				if parentNode, found := partNodesById[parentPartID]; found {
 					parentNode.Children = append(parentNode.Children, node)
-					fmt.Printf("DEBUG ReconstructMessage: Added part id=%d as child of part id=%d\n",
-						node.Part["id"].(int64), parentPartID)
 				} else {
-					fmt.Printf("DEBUG ReconstructMessage: Warning - part id=%d references non-existent parent id=%d\n",
+					log.Printf("ReconstructMessage: Warning - part id=%d references non-existent parent id=%d",
 						node.Part["id"].(int64), parentPartID)
 				}
 			}
@@ -724,8 +689,6 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 				return pnI < pnJ
 			})
 		}
-
-		fmt.Printf("DEBUG ReconstructMessage: Processing %d parts (%d root parts)\n", len(parts), len(rootParts))
 
 		// Use DFS to reconstruct the MIME structure
 		// If we have a single root part, handle it directly
@@ -746,8 +709,6 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 			}
 			boundary := fmt.Sprintf("----=_Part_%s_%d", subtype, time.Now().UnixNano())
 
-			fmt.Printf("DEBUG ReconstructMessage: Using %s for %d root parts\n", multipartType, len(rootParts))
-
 			buf.WriteString("MIME-Version: 1.0\r\n")
 			buf.WriteString(fmt.Sprintf("Content-Type: %s; boundary=\"%s\"\r\n", multipartType, boundary))
 			buf.WriteString("\r\n")
@@ -761,18 +722,7 @@ func ReconstructMessageWithSharedDBAndS3(sharedDB *sql.DB, userDB *sql.DB, messa
 		}
 	}
 
-	result := buf.String()
-	// Debug: Show the first part of the reconstructed message (headers)
-	headerEnd := strings.Index(result, "\r\n\r\n")
-	if headerEnd == -1 {
-		headerEnd = strings.Index(result, "\n\n")
-	}
-	if headerEnd > 0 && headerEnd < 1000 {
-		fmt.Printf("DEBUG ReconstructMessage: Reconstructed headers:\n%s\n", result[:headerEnd])
-	}
-	fmt.Printf("DEBUG ReconstructMessage: Total message size: %d bytes\n", len(result))
-
-	return result, nil
+	return buf.String(), nil
 }
 
 // detectMultipartType determines the appropriate multipart type based on root parts
@@ -849,9 +799,6 @@ func reconstructPartDFS(buf *bytes.Buffer, sharedDB *sql.DB, node *PartNode, s3S
 		}
 		boundary := fmt.Sprintf("----=_Part_%s_%d", subtype, time.Now().UnixNano())
 
-		fmt.Printf("DEBUG reconstructPartDFS: Multipart container type='%s' with %d children, boundary='%s'\n",
-			multipartType, len(node.Children), boundary)
-
 		// Use children as-is from database (sorted by part_number)
 		// This ensures BODYSTRUCTURE matches the database structure and BODY[x.y] lookups work correctly
 		children := node.Children
@@ -885,20 +832,10 @@ func reconstructPartDFS(buf *bytes.Buffer, sharedDB *sql.DB, node *PartNode, s3S
 		fmt.Fprintf(buf, "--%s--\r\n", boundary)
 	} else {
 		// This is a leaf part (actual content) - write headers and content
-		fmt.Printf("DEBUG reconstructPartDFS: Leaf part type='%s', has_blob=%v, text_len=%d\n",
-			contentType, node.Part["blob_id"] != nil, len(getStringField(node.Part, "text_content")))
 
 		writePartHeaders(buf, node.Part)
 		writePartContentWithS3(buf, sharedDB, node.Part, s3Storage)
 	}
-}
-
-// getStringField safely gets a string field from a map, returning empty string if not found
-func getStringField(m map[string]interface{}, key string) string {
-	if val, ok := m[key].(string); ok {
-		return val
-	}
-	return ""
 }
 
 // writePartHeaders writes the MIME headers for a message part
@@ -960,7 +897,7 @@ func writePartContentWithS3(buf *bytes.Buffer, sharedDB *sql.DB, part map[string
 				if c, err := s3Storage.Retrieve(s3BlobID); err == nil {
 					content = c
 				} else {
-					fmt.Printf("Failed to retrieve blob from S3: %v\n", err)
+					log.Printf("Failed to retrieve blob from S3: %v", err)
 				}
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ func handleClient(s *IMAPServer, conn net.Conn, state *models.ClientState) {
 		}
 
 		parts := strings.Fields(line)
-		fmt.Printf("Client: %s\n", sanitizeCommandForLogging(parts, line))
+		slog.Debug("IMAP client", "command", sanitizeCommandForLogging(parts, line))
 		if len(parts) < 2 {
 			s.sendResponse(conn, "* BAD Invalid command format")
 			continue
@@ -126,7 +127,7 @@ func (s *IMAPServer) SendResponse(conn net.Conn, response string) {
 func (s *IMAPServer) sendResponse(conn net.Conn, response string) {
 	// Sanitize response for logging to avoid printing large message bodies
 	logResponse := s.sanitizeResponseForLogging(response)
-	fmt.Printf("Server: %s\n", logResponse)
+	slog.Debug("IMAP server", "response", logResponse)
 	_, _ = conn.Write([]byte(response + "\r\n"))
 }
 
