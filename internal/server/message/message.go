@@ -213,81 +213,79 @@ func evaluateTokens(msg messageInfo, tokens []string, charset string, email stri
 			i++
 
 		case "ANSWERED":
-			if !strings.Contains(msg.flags, "\\Answered") {
+			if !utils.HasFlag(msg.flags, `\Answered`) {
 				return false
 			}
 			i++
 
 		case "DELETED":
-			if !strings.Contains(msg.flags, "\\Deleted") {
+			if !utils.HasFlag(msg.flags, `\Deleted`) {
 				return false
 			}
 			i++
 
 		case "DRAFT":
-			if !strings.Contains(msg.flags, "\\Draft") {
+			if !utils.HasFlag(msg.flags, `\Draft`) {
 				return false
 			}
 			i++
 
 		case "FLAGGED":
-			if !strings.Contains(msg.flags, "\\Flagged") {
+			if !utils.HasFlag(msg.flags, `\Flagged`) {
 				return false
 			}
 			i++
 
 		case "NEW":
-			// NEW = RECENT UNSEEN
-			if !strings.Contains(msg.flags, "\\Recent") || strings.Contains(msg.flags, "\\Seen") {
+			if !utils.HasFlag(msg.flags, `\Recent`) || utils.HasFlag(msg.flags, `\Seen`) {
 				return false
 			}
 			i++
 
 		case "OLD":
-			// OLD = NOT RECENT
-			if strings.Contains(msg.flags, "\\Recent") {
+			if utils.HasFlag(msg.flags, `\Recent`) {
 				return false
 			}
 			i++
 
 		case "RECENT":
-			if !strings.Contains(msg.flags, "\\Recent") {
+			if !utils.HasFlag(msg.flags, `\Recent`) {
 				return false
 			}
 			i++
 
 		case "SEEN":
-			if !strings.Contains(msg.flags, "\\Seen") {
+			if !utils.HasFlag(msg.flags, `\Seen`) {
 				return false
 			}
 			i++
 
 		case "UNANSWERED":
-			if strings.Contains(msg.flags, "\\Answered") {
+			if utils.HasFlag(msg.flags, `\Answered`) {
 				return false
 			}
 			i++
 
 		case "UNDELETED":
-			if strings.Contains(msg.flags, "\\Deleted") {
+			if utils.HasFlag(msg.flags, `\Deleted`) {
 				return false
 			}
 			i++
 
 		case "UNDRAFT":
-			if strings.Contains(msg.flags, "\\Draft") {
+			if utils.HasFlag(msg.flags, `\Draft`) {
 				return false
 			}
 			i++
 
 		case "UNFLAGGED":
-			if strings.Contains(msg.flags, "\\Flagged") {
+			if utils.HasFlag(msg.flags, `\Flagged`) {
 				return false
 			}
 			i++
 
 		case "UNSEEN":
-			if strings.Contains(msg.flags, "\\Seen") {
+			if utils.HasFlag(msg.flags, `\Seen`) {
 				return false
 			}
 			i++
@@ -359,25 +357,23 @@ func evaluateTokens(msg messageInfo, tokens []string, charset string, email stri
 			i++
 
 		case "KEYWORD":
-			// KEYWORD <flag>
 			if i+1 >= len(tokens) {
 				return false
 			}
 			i++
 			keyword := unquote(tokens[i])
-			if !strings.Contains(msg.flags, keyword) {
+			if !utils.HasFlag(msg.flags, keyword) {
 				return false
 			}
 			i++
 
 		case "UNKEYWORD":
-			// UNKEYWORD <flag>
 			if i+1 >= len(tokens) {
 				return false
 			}
 			i++
 			keyword := unquote(tokens[i])
-			if strings.Contains(msg.flags, keyword) {
+			if utils.HasFlag(msg.flags, keyword) {
 				return false
 			}
 			i++
@@ -1361,10 +1357,9 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	send := func(r string) { deps.SendResponse(conn, r) }
 	_ = utils.SyncView(userDB, state, send, true)
 
-	// Query for all messages with \Deleted flag
 	rows, err := userDB.Query(`
-		SELECT id, uid FROM message_mailbox
-		WHERE mailbox_id = ? AND flags LIKE '%\Deleted%'
+		SELECT id, uid, flags FROM message_mailbox
+		WHERE mailbox_id = ? AND LOWER(flags) LIKE '%\deleted%'
 		ORDER BY uid ASC
 	`, state.SelectedMailboxID)
 
@@ -1374,7 +1369,6 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	}
 	defer func() { _ = rows.Close() }()
 
-	// Collect messages to delete with their UIDs
 	type messageToDelete struct {
 		id  int64
 		uid int64
@@ -1382,7 +1376,8 @@ func HandleExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	var messagesToDelete []messageToDelete
 	for rows.Next() {
 		var msg messageToDelete
-		if err := rows.Scan(&msg.id, &msg.uid); err == nil {
+		var rawFlags sql.NullString
+		if err := rows.Scan(&msg.id, &msg.uid, &rawFlags); err == nil && utils.HasFlag(rawFlags.String, `\Deleted`) {
 			messagesToDelete = append(messagesToDelete, msg)
 		}
 	}

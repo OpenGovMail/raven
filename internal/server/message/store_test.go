@@ -826,3 +826,40 @@ func TestJunkMoveAdvancesUIDNext(t *testing.T) {
 		t.Fatalf("Spam has UID %d but uid_next %d", maxUID, uidNext)
 	}
 }
+
+func TestStoreCommand_CaseInsensitiveKeywordAddRemove(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	database := server.GetDatabaseFromServer(srv)
+	state := server.SetupAuthenticatedState(t, srv, "testuser")
+
+	msgID := server.InsertTestMail(t, database, "testuser", "Keyword Test", "sender@example.com", "testuser@localhost", "INBOX")
+	mailboxID, err := server.GetMailboxID(t, database, state.UserID, "INBOX")
+	if err != nil {
+		t.Fatalf("Failed to get INBOX id: %v", err)
+	}
+	userDB := server.GetUserDBByID(t, database, state.UserID)
+	if _, err := userDB.Exec(`UPDATE message_mailbox SET flags = '$Important \Seen' WHERE message_id = ? AND mailbox_id = ?`, msgID, mailboxID); err != nil {
+		t.Fatalf("Failed to seed flags: %v", err)
+	}
+
+	srv.HandleSelect(server.NewMockConn(), "S0", []string{"S0", "SELECT", "INBOX"}, state)
+
+	conn := server.NewMockConn()
+	srv.HandleStore(conn, "S1", []string{"S1", "STORE", "1", "+FLAGS", "($important)"}, state)
+	var flags string
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, mailboxID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to read flags after +FLAGS: %v", err)
+	}
+	if flags != `$Important \Seen` {
+		t.Errorf("Expected no duplicate keyword after +FLAGS ($important), got %q", flags)
+	}
+
+	conn.ClearWriteBuffer()
+	srv.HandleStore(conn, "S2", []string{"S2", "STORE", "1", "-FLAGS", "($important)"}, state)
+	if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE message_id = ? AND mailbox_id = ?`, msgID, mailboxID).Scan(&flags); err != nil {
+		t.Fatalf("Failed to read flags after -FLAGS: %v", err)
+	}
+	if flags != `\Seen` {
+		t.Errorf("Expected $Important removed by -FLAGS ($important), got %q", flags)
+	}
+}

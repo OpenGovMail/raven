@@ -225,6 +225,86 @@ func TestCalculateNewFlags_EmptyCurrentFlags(t *testing.T) {
 	}
 }
 
+func TestCalculateNewFlags_CaseInsensitive(t *testing.T) {
+	tests := []struct {
+		name      string
+		current   string
+		newFlags  []string
+		operation string
+		want      string
+	}{
+		{
+			name:      "remove keyword with different case",
+			current:   `$Important \Seen`,
+			newFlags:  []string{`$important`},
+			operation: "-FLAGS",
+			want:      `\Seen`,
+		},
+		{
+			name:      "remove system flag with different case",
+			current:   `\Seen \Flagged`,
+			newFlags:  []string{`\seen`},
+			operation: "-FLAGS",
+			want:      `\Flagged`,
+		},
+		{
+			name:      "add keyword with different case does not duplicate",
+			current:   `$Important`,
+			newFlags:  []string{`$important`, `$IMPORTANT`},
+			operation: "+FLAGS",
+			want:      `$Important`,
+		},
+		{
+			name:      "add system flag with different case does not duplicate",
+			current:   `\Seen`,
+			newFlags:  []string{`\seen`, `\SEEN`},
+			operation: "+FLAGS",
+			want:      `\Seen`,
+		},
+		{
+			name:      "replace flags deduplicates case variants",
+			current:   `\Seen`,
+			newFlags:  []string{`$Important`, `$important`},
+			operation: "FLAGS",
+			want:      `$Important`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CalculateNewFlags(tc.current, tc.newFlags, tc.operation); got != tc.want {
+				t.Errorf("CalculateNewFlags(%q, %v, %q) = %q, want %q", tc.current, tc.newFlags, tc.operation, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHasFlag(t *testing.T) {
+	tests := []struct {
+		name   string
+		flags  string
+		target string
+		want   bool
+	}{
+		{name: "empty flags", flags: "", target: `\Seen`, want: false},
+		{name: "exact match", flags: `\Seen`, target: `\Seen`, want: true},
+		{name: "case-insensitive match", flags: `\Answered \seen \Flagged`, target: `\Seen`, want: true},
+		{name: "prefix substring does not match", flags: `\SeenCustom`, target: `\Seen`, want: false},
+		{name: "suffix substring does not match", flags: `$Not\Seen`, target: `\Seen`, want: false},
+		{name: "substring alongside real flag matches", flags: `\SeenCustom \SEEN`, target: `\Seen`, want: true},
+		{name: "keyword whole-token case-insensitive", flags: `$Important $NotImportant`, target: `$important`, want: true},
+		{name: "keyword substring does not match", flags: `$NotImportant`, target: `Important`, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HasFlag(tc.flags, tc.target); got != tc.want {
+				t.Errorf("HasFlag(%q, %q) = %v, want %v", tc.flags, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWithRecentFlag(t *testing.T) {
 	tests := []struct {
 		name     string
