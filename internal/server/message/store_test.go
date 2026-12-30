@@ -826,3 +826,42 @@ func TestJunkMoveAdvancesUIDNext(t *testing.T) {
 		t.Fatalf("Spam has UID %d but uid_next %d", maxUID, uidNext)
 	}
 }
+
+// TestStoreCommand_FlagsOnlyTheAddressedCopy tests STORE on one copy of a message
+// that sits in the same mailbox twice (a COPY into its own mailbox, #375).
+func TestStoreCommand_FlagsOnlyTheAddressedCopy(t *testing.T) {
+	srv := server.SetupTestServerSimple(t)
+	conn := server.NewMockConn()
+	database := server.GetDatabaseFromServer(srv)
+
+	userID := server.CreateTestUser(t, database, "testuser")
+	msgID := server.InsertTestMail(t, database, "testuser", "Test", "sender@test.com", "testuser@localhost", "INBOX")
+	mailboxID, _ := server.GetMailboxID(t, database, userID, "INBOX")
+	userDB := server.GetUserDBByID(t, database, userID)
+
+	// The second copy shares the message id, as a COPY into the same mailbox gives.
+	if _, err := userDB.Exec(`INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date) VALUES (?, ?, 2, '', datetime('now'))`, msgID, mailboxID); err != nil {
+		t.Fatalf("Failed to insert the second copy: %v", err)
+	}
+
+	state := &models.ClientState{
+		Authenticated:     true,
+		UserID:            userID,
+		Username:          "testuser",
+		SelectedMailboxID: mailboxID,
+		UIDs:              []int64{1, 2},
+		ViewFlags:         map[int64]string{1: "", 2: ""},
+	}
+
+	srv.HandleStore(conn, "S901", []string{"S901", "STORE", "2", "+FLAGS", "(\\Flagged)"}, state)
+
+	for uid, want := range map[int64]bool{1: false, 2: true} {
+		var flags string
+		if err := userDB.QueryRow(`SELECT flags FROM message_mailbox WHERE mailbox_id = ? AND uid = ?`, mailboxID, uid).Scan(&flags); err != nil {
+			t.Fatalf("Failed to read flags of uid %d: %v", uid, err)
+		}
+		if got := strings.Contains(flags, "\\Flagged"); got != want {
+			t.Errorf("uid %d: expected flagged=%v, flags are %q", uid, want, flags)
+		}
+	}
+}

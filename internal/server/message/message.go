@@ -896,8 +896,10 @@ func HandleStore(deps ServerDeps, conn net.Conn, tag string, parts []string, sta
 		}
 
 		// Update flags in database (only if message wasn't moved)
-		updateQuery := "UPDATE message_mailbox SET flags = ? WHERE message_id = ? AND mailbox_id = ?"
-		_, err = userDB.Exec(updateQuery, updatedFlags, messageID, state.SelectedMailboxID)
+		// The row, not the message: a COPY into the same mailbox leaves two rows
+		// sharing one message id, and STORE on one of them must not flag both (#375).
+		updateQuery := "UPDATE message_mailbox SET flags = ? WHERE mailbox_id = ? AND uid = ?"
+		_, err = userDB.Exec(updateQuery, updatedFlags, state.SelectedMailboxID, uid)
 		if err != nil {
 			log.Printf("Failed to update flags for message %d: %v", messageID, err)
 			continue
