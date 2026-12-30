@@ -866,3 +866,27 @@ func TestRetryOutboundMessagePerUser(t *testing.T) {
 		t.Errorf("Expected retry count 1, got %d", retryCount)
 	}
 }
+
+func TestRenameMailboxPerUser_ChildReadFailsPartway(t *testing.T) {
+	db := setupTestDBPerUser(t)
+	defer func() { _ = db.Close() }()
+
+	for _, name := range []string{"Parent", "Parent/A", "Parent/B", "Parent/C"} {
+		if _, err := CreateMailboxPerUser(db, name, ""); err != nil {
+			t.Fatalf("CreateMailboxPerUser(%s): %v", name, err)
+		}
+	}
+	failChildReadAfterParentRename(t, db, "id, name, parent_id, uid_validity, uid_next, special_use, created_at", "Parent/B")
+
+	if err := RenameMailboxPerUser(db, "Parent", "NewParent"); err == nil {
+		t.Fatal("RenameMailboxPerUser should report the failed child read, not rename only some children")
+	}
+	for _, name := range []string{"Parent", "Parent/A", "Parent/B", "Parent/C"} {
+		if exists, err := MailboxExistsPerUser(db, name); err != nil || !exists {
+			t.Errorf("%s should still exist after the failed rename (exists=%v, err=%v)", name, exists, err)
+		}
+	}
+	if exists, _ := MailboxExistsPerUser(db, "NewParent/A"); exists {
+		t.Error("NewParent/A should not exist: the rename must not be applied in part")
+	}
+}

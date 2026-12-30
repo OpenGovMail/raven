@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -1567,5 +1568,55 @@ func TestGetMessageHeaders(t *testing.T) {
 		if headers[i]["value"] != expected.value {
 			t.Errorf("Expected header value %s at index %d, got %s", expected.value, i, headers[i]["value"])
 		}
+	}
+}
+
+// failChildReadAfterParentRename turns the mailboxes table into a view whose name column raises
+// "integer overflow" for failName once the parent has been renamed. RenameMailbox then reads the
+// first child, and its child query stops at failName with the error only in rows.Err(), the way a
+// "database is locked" or disk error ends a read partway.
+func failChildReadAfterParentRename(t *testing.T, db *sql.DB, columns, failName string) {
+	t.Helper()
+	name := fmt.Sprintf("CASE WHEN name = '%s' AND (SELECT armed FROM fault) = 1 THEN abs(-9223372036854775808) ELSE name END AS name", failName)
+	stmts := []string{
+		"ALTER TABLE mailboxes RENAME TO mailboxes_data",
+		"CREATE TABLE fault (armed INTEGER NOT NULL)",
+		"INSERT INTO fault VALUES (0)",
+		"CREATE VIEW mailboxes AS SELECT " + strings.ReplaceAll(columns, "name", name) + " FROM mailboxes_data",
+		`CREATE TRIGGER mailboxes_rename INSTEAD OF UPDATE ON mailboxes BEGIN
+			UPDATE mailboxes_data SET name = NEW.name WHERE id = OLD.id;
+			UPDATE fault SET armed = 1;
+		END`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+}
+
+func TestRenameMailbox_ChildReadFailsPartway(t *testing.T) {
+	db := setupTestDB(t)
+	defer func() { _ = db.Close() }()
+
+	domainID, _ := CreateDomain(db, "example.com")
+	userID, _ := CreateUser(db, "testuser", domainID)
+	for _, name := range []string{"Parent", "Parent/A", "Parent/B", "Parent/C"} {
+		if _, err := CreateMailbox(db, userID, name, ""); err != nil {
+			t.Fatalf("CreateMailbox(%s): %v", name, err)
+		}
+	}
+	failChildReadAfterParentRename(t, db, "id, user_id, name, parent_id, uid_validity, uid_next, special_use, created_at", "Parent/B")
+
+	if err := RenameMailbox(db, userID, "Parent", "NewParent"); err == nil {
+		t.Fatal("RenameMailbox should report the failed child read, not rename only some children")
+	}
+	for _, name := range []string{"Parent", "Parent/A", "Parent/B", "Parent/C"} {
+		if exists, err := MailboxExists(db, userID, name); err != nil || !exists {
+			t.Errorf("%s should still exist after the failed rename (exists=%v, err=%v)", name, exists, err)
+		}
+	}
+	if exists, _ := MailboxExists(db, userID, "NewParent/A"); exists {
+		t.Error("NewParent/A should not exist: the rename must not be applied in part")
 	}
 }

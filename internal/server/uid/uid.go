@@ -529,9 +529,16 @@ func handleUIDExpunge(deps ServerDeps, conn net.Conn, tag string, parts []string
 	var messagesToDelete []messageToDelete
 	for rows.Next() {
 		var msg messageToDelete
-		if err := rows.Scan(&msg.id, &msg.uid); err == nil {
-			messagesToDelete = append(messagesToDelete, msg)
+		if err := rows.Scan(&msg.id, &msg.uid); err != nil {
+			deps.SendResponse(conn, fmt.Sprintf("%s NO UID EXPUNGE failed: %v", tag, err))
+			return
 		}
+		messagesToDelete = append(messagesToDelete, msg)
+	}
+	// A partial read must not lead to a partial expunge.
+	if err := rows.Err(); err != nil {
+		deps.SendResponse(conn, fmt.Sprintf("%s NO UID EXPUNGE failed: %v", tag, err))
+		return
 	}
 	_ = rows.Close()
 
