@@ -156,7 +156,7 @@ Use the conventional commit message. Follow this [guide](https://www.conventiona
 
    ```bash
    git fetch upstream
-   git rebase upstream/master
+   git rebase upstream/main
    ```
 
 2. **Create a feature branch**:
@@ -174,12 +174,32 @@ Use the conventional commit message. Follow this [guide](https://www.conventiona
    ```
 
 5. **Open a pull request** on GitHub with:
-   - A clear title and description
-   - Reference to any related issues
+   - A title following the Conventional Commits specification
+   - A linked issue using `Closes #<number>`, `Fixes #<number>`,
+     or `Part of #<number>`
    - Summary of changes made
    - Any breaking changes highlighted
 
 6. **Respond to feedback** and update your PR as needed
+
+### Pull Request Validation
+
+All pull requests are automatically checked for the following:
+
+- **Title:** Must follow the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+  specification. Scopes are optional, but must be supported by
+  the repository when specified.
+- **Linked issue:** The description must include `Closes #<number>`
+  or `Fixes #<number>` if the pull request resolves an issue, or
+  `Part of #<number>` if multiple pull requests are required.
+  Full issue URLs pointing to this repository are also accepted
+  when preceded by one of these keywords.
+
+Dependabot, release, and automated security policy pull requests
+are exempt from the linked issue requirement.
+
+Pull requests that do not satisfy these requirements will fail
+the corresponding validation checks.
 
 ### Pull Request Checklist
 
