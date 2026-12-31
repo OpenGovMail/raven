@@ -82,10 +82,11 @@ jobs:
         env:
           BODY: ${{ github.event.pull_request.body }}
         run: |
-          # "Closes #12", "Fixes #12" or "Part of #12", in any case. The issue can
-          # also be a full link to an issue in this repository.
+          # Match issue references at the start of a line, optionally preceded
+          # by a Markdown list marker, to avoid matching inline code and table examples.
+          # Accept issue numbers and full issue URLs in this repository.
           ISSUE='(#[0-9]+|https://github\.com/OpenGovMail/raven/issues/[0-9]+)'
-          if printf '%s\n' "$BODY" | grep -Eiq "(^|[^[:alnum:]])(closes|fixes|part of)[[:space:]]+$ISSUE"; then
+          if printf '%s\n' "$BODY" | grep -Eiq "^[[:space:]]*([-*+][[:space:]]+)?(closes|fixes|part of)[[:space:]]+$ISSUE([^[:alnum:]_]|$)"; then
             echo "The description links an issue."
             exit 0
           fi
